@@ -1,6 +1,6 @@
-import * as api from './api.js?v=19';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=19';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=19';
+import * as api from './api.js?v=20';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=20';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=20';
 
 {
 const $ = s => document.querySelector(s);
@@ -784,28 +784,38 @@ function personItems(res) {
     };
   });
 }
+// Chaque mot tapé doit être le début d'un mot du nom (dans n'importe quel ordre) :
+// la recherche plein texte de theses.fr renvoie sinon des personnes sans rapport avec le nom.
+function nameMatches(title, q) {
+  const tw = norm(title).split(/[\s\-'’.]+/).filter(Boolean);
+  return norm(q).split(/[\s\-'’.]+/).filter(Boolean).every(w => tw.some(t => t.startsWith(w)));
+}
+// Suggestions de personnes : recherche theses.fr (fiches détaillées) + autocomplétion, filtrées sur le nom.
+async function personSuggestions(q, max = 8) {
+  const [res, comp] = await Promise.all([
+    api.searchPersons(q, 20).catch(() => ({ totalHits: 0, personnes: [] })),
+    api.completePersons(q),
+  ]);
+  const items = personItems(res).filter(it => nameMatches(it.title, q));
+  for (const c of comp) {
+    if (items.some(i => i.id === c.id) || !nameMatches(c.suggestion, q)) continue;
+    items.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id, hash: 'p=' + encodeURIComponent(c.id) });
+  }
+  return items.slice(0, max);
+}
+
 async function suggestPersons(q, auto = false) {
   const my = ++sugSeq;
   try {
-    // recherche détaillée (début de nom accepté) + autocomplétion theses.fr, fusionnées
-    const [res, comp] = await Promise.all([
-      api.searchPersons(q, 8).catch(err => (auto ? Promise.reject(err) : { totalHits: 0, personnes: [] })),
-      auto ? [] : api.completePersons(q),
-    ]);
+    let items, res = { totalHits: 0 };
+    if (auto) { res = await api.searchPersons(q, 8); items = personItems(res); }
+    else items = await personSuggestions(q, 10);
     if (my !== sugSeq) return;
-    const items = personItems(res);
-    const seen = new Set(items.map(it => it.hash));
-    for (const c of comp) {
-      const hash = 'p=' + encodeURIComponent(c.id);
-      if (seen.has(hash) || items.length >= 10) continue;
-      seen.add(hash);
-      items.push({ title: c.suggestion, meta: 'Suggestion theses.fr', hash });
-    }
     if (auto) {
       const exact = items.find(it => norm(it.title) === norm(q));
       if (exact) { sugItems = [exact]; return choose(0); }
     }
-    showSuggest(items, items.length ? (res.totalHits > items.length ? `${res.totalHits} personnes trouvées : précisez le nom pour affiner.` : '') : 'Aucune personne trouvée sur theses.fr.');
+    showSuggest(items, items.length ? (auto && res.totalHits > items.length ? `${res.totalHits} personnes trouvées : précisez le nom pour affiner.` : '') : 'Aucune personne trouvée sur theses.fr.');
   } catch (err) { if (my === sugSeq) showSuggest([], err.message); }
 }
 async function suggestLabs(q) {
@@ -927,10 +937,8 @@ function personPicker(input, list, onPick) {
     if (q.length < 3) return hide();
     timer = setTimeout(async () => {
       const my = ++seq;
-      const [res, comp] = await Promise.all([api.searchPersons(q, 6).catch(() => ({ personnes: [] })), api.completePersons(q)]);
+      const its = await personSuggestions(q, 8);
       if (my !== seq) return;
-      const its = personItems(res);
-      for (const c of comp) if (!its.some(i => i.id === c.id) && its.length < 8) its.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id });
       show(its, its.length ? '' : 'Aucune personne trouvée sur theses.fr.');
     }, 250);
   });
@@ -1071,10 +1079,8 @@ const groupPicked = new Map(); // nom normalisé -> identifiant choisi dans les 
     if (q.length < 3 || isPpnText(q) || groupPicked.has(norm(q))) return hide();
     timer = setTimeout(async () => {
       const my = ++seq;
-      const [res, comp] = await Promise.all([api.searchPersons(q, 6).catch(() => ({ personnes: [] })), api.completePersons(q)]);
+      const its = await personSuggestions(q, 8);
       if (my !== seq || lineAt().text.trim() !== q) return;
-      const its = personItems(res);
-      for (const c of comp) if (!its.some(i => i.id === c.id) && its.length < 8) its.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id });
       show(its);
     }, 250);
   });
