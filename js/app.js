@@ -1,6 +1,6 @@
-import * as api from './api.js?v=17';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=17';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=17';
+import * as api from './api.js?v=18';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=18';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=18';
 
 {
 const $ = s => document.querySelector(s);
@@ -1010,7 +1010,8 @@ async function showKin(idA, idB) {
     render(true);
     const L = kinshipLabel(k.d1, k.d2);
     let head;
-    if (L.direct === 'A') head = `${A.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} de ${B.name}`;
+    if (L.direct && Math.max(k.d1, k.d2) === 1) head = L.direct === 'A' ? `${A.name} a dirigé la thèse de ${B.name}` : `${B.name} a dirigé la thèse de ${A.name}`;
+    else if (L.direct === 'A') head = `${A.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} de ${B.name}`;
     else if (L.direct === 'B') head = `${B.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} de ${A.name}`;
     else head = `${A.name} et ${B.name} sont ${L.short}`;
     const ca = k.ancestors.filter(n => n.id !== A.id && n.id !== B.id);
@@ -1110,7 +1111,9 @@ function renderGroupSummary(notes = []) {
   const sentence = r => {
     const L = kinshipLabel(r.d1, r.d2);
     const art = /^[aeiouâéè]/i.test(L.short) ? "l'" : 'le ';
-    const rel = L.direct === 'A' ? `${who(r.a)} est ${art}${esc(L.short)} de ${who(r.b)}`
+    const dist = Math.max(r.d1, r.d2);
+    const rel = L.direct && dist === 1 ? `${who(L.direct === 'A' ? r.a : r.b)} a dirigé la thèse de ${who(L.direct === 'A' ? r.b : r.a)}`
+      : L.direct === 'A' ? `${who(r.a)} est ${art}${esc(L.short)} de ${who(r.b)}`
       : L.direct === 'B' ? `${who(r.b)} est ${art}${esc(L.short)} de ${who(r.a)}`
       : `${who(r.a)} et ${who(r.b)} : ${esc(L.short)}`;
     const cas = L.direct ? '' : ` — ancêtre commun : ${r.ancestors.slice(0, 2).map(who).join(' et ')}`;
