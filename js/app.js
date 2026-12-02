@@ -1,6 +1,6 @@
-import * as api from './api.js';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js';
+import * as api from './api.js?v=5';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=5';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=5';
 
 {
 const $ = s => document.querySelector(s);
