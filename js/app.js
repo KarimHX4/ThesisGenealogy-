@@ -1,6 +1,6 @@
-import * as api from './api.js?v=21';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=21';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=21';
+import * as api from './api.js?v=22';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=22';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=22';
 
 {
 const $ = s => document.querySelector(s);
@@ -810,11 +810,16 @@ function nameMatches(title, q) {
 }
 // Suggestions de personnes : recherche theses.fr (fiches détaillées) + autocomplétion, filtrées sur le nom.
 async function personSuggestions(q, max = 8) {
-  const [res, comp] = await Promise.all([
+  // le dernier mot est peut-être incomplet : on cherche aussi sans lui (doctorants sans IdRef,
+  // absents de l'autocomplétion de theses.fr), puis on filtre sur le début des noms
+  const words = q.trim().split(/\s+/);
+  const [res, res2, comp] = await Promise.all([
     api.searchPersons(q, 20).catch(() => ({ totalHits: 0, personnes: [] })),
+    words.length > 1 ? api.searchPersons(words.slice(0, -1).join(' '), 50).catch(() => ({ personnes: [] })) : { personnes: [] },
     api.completePersons(q),
   ]);
   const items = personItems(res).filter(it => nameMatches(it.title, q));
+  for (const it of personItems(res2)) if (nameMatches(it.title, q) && !items.some(i => i.id === it.id)) items.push(it);
   for (const c of comp) {
     if (items.some(i => i.id === c.id) || !nameMatches(c.suggestion, q)) continue;
     items.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id, hash: 'p=' + encodeURIComponent(c.id) });
