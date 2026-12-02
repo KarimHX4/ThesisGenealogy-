@@ -1,6 +1,6 @@
-import * as api from './api.js?v=12';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=12';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=12';
+import * as api from './api.js?v=13';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph, findKinship, kinshipLabel } from './genealogy.js?v=13';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=13';
 
 {
 const $ = s => document.querySelector(s);
@@ -12,7 +12,8 @@ const els = {
   opts: $('#opts'), examples: $('#examples'), summary: $('#summary'), stage: $('#stage'), canvas: $('#canvas'),
   svg: $('#svg'), empty: $('#empty'), toolbar: $('#toolbar'), status: $('#status'), panel: $('#panel'),
   listview: $('#listview'), viewPerson: $('#view-person'), viewLab: $('#view-lab'), lab: $('#lab'),
-  tabP: $('#tab-person'), tabL: $('#tab-lab'), tabE: $('#tab-etab'),
+  tabP: $('#tab-person'), tabL: $('#tab-lab'), tabE: $('#tab-etab'), tabK: $('#tab-kin'),
+  kinform: $('#kinform'), k1: $('#k1'), k2: $('#k2'), limit: $('#limit'),
 };
 
 const state = {
@@ -32,6 +33,7 @@ const EXAMPLES = {
   person: ['Cédric Villani', 'Laure Saint-Raymond', 'Emmanuelle Charpentier'],
   lab: ['LESIA', "Laboratoire de mathématiques d'Orsay", 'Institut Pasteur'],
   etab: ['Observatoire de Paris', 'Université Grenoble Alpes', 'École polytechnique'],
+  kin: ['Cédric Villani|Laure Saint-Raymond', 'Robin Sultana|Eric Gendron'],
 };
 
 // Libellés selon le type d'organisme
@@ -73,7 +75,7 @@ const FONT_N = '600 15px Literata, Georgia, serif';
 const FONT_M = '12.5px "Instrument Sans", system-ui, sans-serif';
 
 function genLabel(g) {
-  if (state.graphKind === 'lab') return '';
+  if (state.graphKind !== 'person') return '';
   return ({ '-1': 'Directeurs', '-2': 'Grands-directeurs', '-3': 'Arrière-grands-directeurs', 1: 'Doctorants', 2: 'Petits-doctorants', 0: '' })[g]
     ?? (g < 0 ? `${-g}ᵉ génération` : `${g}ᵉ génération ↓`);
 }
@@ -129,7 +131,7 @@ function render(fit = false) {
 
   const nSvg = nodes.map(n => {
     const p = P.get(n.id);
-    const cls = ['node', n.source === 'wikidata' ? 'wikidata' : '', n.id === g.rootId ? 'focus' : '', n.id === state.selected ? 'sel' : ''].join(' ');
+    const cls = ['node', n.source === 'wikidata' ? 'wikidata' : '', n.id === g.rootId || g.focus?.includes(n.id) ? 'focus' : '', n.id === state.selected ? 'sel' : ''].join(' ');
     const badge = n.nbDoctorants ? `${n.nbDoctorants} doct.` : '';
     const enCours = n.thesis?.enCours;
     const nameMax = NODE_W - 42 - (enCours ? 58 : 0);
@@ -463,7 +465,8 @@ function renderList() {
   for (const n of g.nodes.values()) { if (!gens.has(n.gen)) gens.set(n.gen, []); gens.get(n.gen).push(n); }
   const order = [...gens.keys()].sort((a, b) => a - b);
   const html = order.map(gen => {
-    const title = gen === 0 && state.graphKind === 'person' ? 'Personne de départ' : (genLabel(gen) || `Génération ${gen + 1}`);
+    const title = state.graphKind === 'kin' ? (gen === 0 ? 'Ancêtre commun' : `${gen}ᵉ génération après l'ancêtre commun`)
+      : gen === 0 && state.graphKind === 'person' ? 'Personne de départ' : (genLabel(gen) || `Génération ${gen + 1}`);
     const rows = gens.get(gen).sort((a, b) => (a.thesis?.year || a.born || 0) - (b.thesis?.year || b.born || 0)).map(n => {
       const adv = g.advisorsOf(n.id).map(id => g.nodes.get(id)?.name).filter(Boolean);
       const sub = [metaLine(n), n.thesis?.discipline, adv.length ? 'dir. ' + adv.join(', ') : ''].filter(Boolean).join(' · ');
@@ -737,6 +740,7 @@ function personItems(res) {
       title: api.fullName(p),
       meta: [roles, (p.disciplines || [])[0], (p.etablissements || [])[0]].filter(Boolean).join(' · '),
       hash: 'p=' + encodeURIComponent(p.id),
+      id: p.id,
     };
   });
 }
@@ -805,6 +809,7 @@ document.addEventListener('click', e => { if (!els.form.contains(e.target)) hide
 els.examples.addEventListener('click', e => {
   const c = e.target.closest('.chip');
   if (!c) return;
+  if (state.mode === 'kin') return kinExample(c.dataset.q);
   els.q.value = c.dataset.q;
   state.mode === 'person' ? suggestPersons(c.dataset.q, true) : suggestLabs(c.dataset.q);
 });
@@ -819,17 +824,27 @@ function setMode(mode, resetView = true) {
   els.tabP.setAttribute('aria-selected', String(mode === 'person'));
   els.tabL.setAttribute('aria-selected', String(mode === 'lab'));
   els.tabE.setAttribute('aria-selected', String(mode === 'etab'));
-  els.viewPerson.hidden = mode !== 'person';
-  els.viewLab.hidden = mode === 'person';
-  els.opts.style.display = mode === 'person' ? '' : 'none';
-  const ph = mode === 'person' ? 'Prénom et nom' : ORG[mode].ph;
-  els.q.placeholder = ph;
-  $('#q-label').textContent = mode === 'person' ? "Nom d'un docteur ou d'une doctorante" : ph;
-  els.examples.innerHTML = 'Essayer : ' + EXAMPLES[mode].map(x => `<button type="button" class="chip" data-q="${esc(x)}">${esc(x)}</button>`).join('');
+  els.tabK.setAttribute('aria-selected', String(mode === 'kin'));
+  const personLike = mode === 'person' || mode === 'kin';
+  els.viewPerson.hidden = !personLike;
+  els.viewLab.hidden = personLike;
+  els.opts.style.display = personLike ? '' : 'none';
+  els.limit.hidden = mode === 'kin';
+  els.form.hidden = mode === 'kin';
+  els.kinform.hidden = mode !== 'kin';
+  if (mode !== 'kin') {
+    const ph = mode === 'person' ? 'Prénom et nom' : ORG[mode].ph;
+    els.q.placeholder = ph;
+    $('#q-label').textContent = mode === 'person' ? "Nom d'un docteur ou d'une doctorante" : ph;
+  }
+  els.examples.innerHTML = 'Essayer : ' + EXAMPLES[mode].map(x => `<button type="button" class="chip" data-q="${esc(x)}">${esc(x.replace('|', ' & '))}</button>`).join('');
   if (resetView) {
     hideSuggest();
     els.q.value = '';
-    if (mode !== 'person') {
+    if (mode === 'kin') {
+      if (state.graphKind !== 'kin') { state.graph = null; els.svg.innerHTML = ''; els.toolbar.hidden = true; els.empty.hidden = false; closePanel(); }
+      els.summary.innerHTML = state.graphKind === 'kin' ? els.summary.innerHTML : `<div class="kinbox"><h2>Deux docteurs sont-ils cousins de thèse ?</h2><p>Indiquez deux personnes : la page remonte leurs lignées de directeurs de thèse et cherche leur plus proche ancêtre académique commun.</p></div>`;
+    } else if (mode !== 'person') {
       if (state.labData && (state.labData.lab.kind || 'lab') === mode) renderLab();
       else els.lab.innerHTML = `<div class="empty" style="position:static;min-height:300px"><div><h2>${esc(ORG[mode].title)}</h2><p>${esc(ORG[mode].intro)}</p></div></div>`;
       els.summary.innerHTML = '';
@@ -837,14 +852,138 @@ function setMode(mode, resetView = true) {
     if (mode === 'person') { state.graphKind = 'person'; if (state.graph && state.graph.rootId) render(true); }
   }
 }
-els.tabP.onclick = () => { if (state.mode !== 'person') { history.replaceState(null, '', state.graph?.rootId ? '#p=' + encodeURIComponent(state.graph.rootId) : location.pathname); setMode('person'); if (!state.graph?.rootId) { els.svg.innerHTML = ''; els.empty.hidden = false; els.toolbar.hidden = true; els.summary.innerHTML = ''; } else summarizePerson(); } };
+els.tabP.onclick = () => { if (state.mode !== 'person') { history.replaceState(null, '', state.graph?.rootId ? '#p=' + encodeURIComponent(state.graph.rootId) : location.pathname); if (state.graphKind === 'kin') { state.graph = null; state.graphKind = 'person'; closePanel(); } setMode('person'); if (!state.graph?.rootId) { els.svg.innerHTML = ''; els.empty.hidden = false; els.toolbar.hidden = true; els.summary.innerHTML = ''; } else summarizePerson(); } };
 els.tabL.onclick = () => { if (state.mode !== 'lab') setMode('lab'); };
 els.tabE.onclick = () => { if (state.mode !== 'etab') setMode('etab'); };
+els.tabK.onclick = () => { if (state.mode !== 'kin') setMode('kin'); };
+
+// ---------- cousinage ----------
+// Petit champ de recherche de personne avec suggestions (réutilisé deux fois).
+function personPicker(input, list) {
+  let items = [], idx = -1, timer, seq = 0;
+  const hide = () => { list.hidden = true; };
+  const show = (its, info) => {
+    items = its; idx = -1;
+    list.innerHTML = its.map((it, i) => `<li role="option" data-i="${i}" aria-selected="false"><span class="nm">${esc(it.title)}</span><span class="meta">${esc(it.meta)}</span></li>`).join('')
+      + (info ? `<li class="info" role="presentation">${esc(info)}</li>` : '');
+    list.hidden = !list.innerHTML;
+  };
+  const pick = i => {
+    const it = items[i]; if (!it) return;
+    input.value = it.title; input.dataset.id = it.id; input.classList.add('ok'); hide();
+  };
+  input.addEventListener('input', () => {
+    delete input.dataset.id; input.classList.remove('ok');
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 3) return hide();
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      const [res, comp] = await Promise.all([api.searchPersons(q, 6).catch(() => ({ personnes: [] })), api.completePersons(q)]);
+      if (my !== seq) return;
+      const its = personItems(res);
+      for (const c of comp) if (!its.some(i => i.id === c.id) && its.length < 8) its.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id });
+      show(its, its.length ? '' : 'Aucune personne trouvée sur theses.fr.');
+    }, 250);
+  });
+  input.addEventListener('keydown', e => {
+    if (list.hidden || !items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      list.querySelectorAll('[role=option]').forEach((li, i) => li.setAttribute('aria-selected', String(i === idx)));
+    } else if (e.key === 'Enter' && idx >= 0) { e.preventDefault(); pick(idx); }
+    else if (e.key === 'Escape') hide();
+  });
+  list.addEventListener('pointerdown', e => e.preventDefault());
+  list.addEventListener('click', e => { const li = e.target.closest('[data-i]'); if (li) pick(+li.dataset.i); });
+  input.addEventListener('blur', () => setTimeout(hide, 150));
+  return { set(id, name) { input.value = name; input.dataset.id = id; input.classList.add('ok'); } };
+}
+const pick1 = personPicker(els.k1, $('#k1s')), pick2 = personPicker(els.k2, $('#k2s'));
+
+// Identifiant d'une personne à partir d'un nom tapé sans choisir de suggestion.
+async function resolvePerson(input) {
+  if (input.dataset.id) return input.dataset.id;
+  const q = input.value.trim();
+  if (!q) return null;
+  const res = await api.searchPersons(q, 5);
+  const its = personItems(res);
+  const it = its.find(x => norm(x.title) === norm(q)) || (its.length === 1 ? its[0] : null);
+  if (it) { input.value = it.title; input.dataset.id = it.id; input.classList.add('ok'); }
+  return it?.id || null;
+}
+els.kinform.addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    const [a, b] = await Promise.all([resolvePerson(els.k1), resolvePerson(els.k2)]);
+    if (!a || !b) { status(!a ? 'Choisissez la première personne dans la liste' : 'Choisissez la deuxième personne dans la liste', false, 4000); (!a ? els.k1 : els.k2).focus(); return; }
+    const hash = `cousins=${encodeURIComponent(a)},${encodeURIComponent(b)}`;
+    if (location.hash.slice(1) === hash) route(); else location.hash = hash;
+  } catch (err) { status(err.message, false, 5000); }
+});
+async function kinExample(pair) {
+  const [x, y] = pair.split('|');
+  els.k1.value = x; els.k2.value = y;
+  delete els.k1.dataset.id; delete els.k2.dataset.id;
+  els.kinform.requestSubmit();
+}
+
+async function showKin(idA, idB) {
+  setMode('kin', false);
+  const seq = ++state.seq;
+  state.graphKind = 'kin';
+  state.selected = null;
+  closePanel();
+  if (state.list) toggleList(false);
+  els.svg.innerHTML = ''; els.toolbar.hidden = true; els.empty.hidden = true;
+  els.summary.innerHTML = `<div class="kinbox"><h2>Recherche d'un ancêtre commun…</h2><p>Remontée des deux lignées de directeurs de thèse.</p></div>`;
+  const progress = { A: 0, B: 0 };
+  const opts = who => ({ up: Infinity, down: 0, wikidata: els.wd.checked,
+    onProgress: (msg, g) => { if (seq !== state.seq) return; progress[who] = g.nodes.size; status(`Lignées remontées : ${progress.A + progress.B} personnes`, true); } });
+  try {
+    const [gA, gB] = await Promise.all([build(idA, opts('A')), build(idB, opts('B'))]);
+    if (seq !== state.seq) return;
+    const A = gA.nodes.get(gA.rootId), B = gB.nodes.get(gB.rootId);
+    pick1.set(A.id, A.name); pick2.set(B.id, B.name);
+    document.title = `${A.name} & ${B.name} · Généalogie de thèse`;
+    status('');
+    const k = findKinship(gA, gB);
+    if (!k) {
+      const oldest = g => [...g.nodes.values()].sort((a, b) => a.gen - b.gen)[0];
+      const oa = oldest(gA), ob = oldest(gB);
+      state.graph = null;
+      els.empty.hidden = false;
+      els.empty.innerHTML = `<div><h2>Aucun ancêtre commun trouvé</h2><p>Les lignées connues de ${esc(A.name)} (jusqu'à ${esc(oa.name)}) et de ${esc(B.name)} (jusqu'à ${esc(ob.name)}) ne se rejoignent pas dans theses.fr${els.wd.checked ? ' ni dans Wikidata' : ''}. Elles se croisent peut-être plus haut, dans des thèses non recensées.</p></div>`;
+      els.summary.innerHTML = `<div class="kinbox"><h2>${esc(A.name)} et ${esc(B.name)}</h2><p>Pas de lien de thèse trouvé.</p></div>`;
+      return;
+    }
+    state.graph = k.graph;
+    render(true);
+    const L = kinshipLabel(k.d1, k.d2);
+    let head;
+    if (L.direct === 'A') head = `${A.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} de ${B.name}`;
+    else if (L.direct === 'B') head = `${B.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} de ${A.name}`;
+    else head = `${A.name} et ${B.name} sont ${L.short}`;
+    const ca = k.ancestors.filter(n => n.id !== A.id && n.id !== B.id);
+    const caTxt = ca.length ? ca.map(n => `<b>${esc(n.name)}</b>${n.thesis?.year ? ` (thèse ${n.thesis.year})` : n.born ? ` (${n.born}–${n.died || ''})` : ''}`).join(' et ') : '';
+    els.summary.innerHTML = `<div class="kinbox"><h2>${esc(head)}</h2>
+<p>${L.direct ? `${esc(L.direct === 'A' ? B.name : A.name)} descend de ${esc(L.direct === 'A' ? A.name : B.name)} en ${Math.max(k.d1, k.d2)} génération${Math.max(k.d1, k.d2) > 1 ? 's' : ''} de thèse.`
+  : `Ancêtre${ca.length > 1 ? 's' : ''} commun${ca.length > 1 ? 's' : ''} le${ca.length > 1 ? 's' : ''} plus proche${ca.length > 1 ? 's' : ''} : ${caTxt}. ${esc(A.name)} en descend en ${k.d1} génération${k.d1 > 1 ? 's' : ''}, ${esc(B.name)} en ${k.d2} génération${k.d2 > 1 ? 's' : ''}.`}${L.note ? ' ' + esc(L.note) : ''}</p></div>`;
+  } catch (err) {
+    if (seq !== state.seq) return;
+    status('');
+    els.empty.hidden = false;
+    els.empty.innerHTML = `<div><h2>Impossible de comparer ces deux personnes</h2><p class="error">${esc(err.message || 'Erreur inconnue')}</p></div>`;
+    els.summary.innerHTML = '';
+  }
+}
 
 // ---------- routage par l'ancre de l'URL ----------
 function route() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get('p')) return showPerson(h.get('p'));
+  if (h.get('cousins')) { const [a, b] = h.get('cousins').split(','); if (a && b) return showKin(a, b); }
   if (h.get('labo')) return showLab({ ppn: h.get('labo') });
   if (h.get('labon')) return showLab({ nom: h.get('labon') });
   if (h.get('etab')) return showLab({ ppn: h.get('etab'), kind: 'etab' });

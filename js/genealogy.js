@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=12';
+import * as api from './api.js?v=13';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -302,4 +302,90 @@ export function labGraph(theses) {
   };
   for (const n of g.nodes.values()) { n.gen = depth(n.id); n._genSet = true; }
   return g;
+}
+
+// ---- Cousinage : plus proche ancêtre académique commun à deux personnes
+// gA, gB : arbres d'ascendance construits par build() pour chacune.
+// Retourne null si aucun ancêtre commun, sinon le graphe des deux chemins qui
+// descendent de l'ancêtre commun (génération 0) jusqu'aux deux personnes.
+function ascend(g) {
+  const dist = new Map([[g.rootId, 0]]), next = new Map();
+  const queue = [g.rootId];
+  while (queue.length) {
+    const id = queue.shift();
+    for (const a of g.advisorsOf(id)) {
+      if (dist.has(a)) continue;
+      dist.set(a, dist.get(id) + 1);
+      next.set(a, id); // l'élève par lequel on a atteint ce directeur
+      queue.push(a);
+    }
+  }
+  return { dist, next };
+}
+// Une même personne peut porter un identifiant IdRef dans un arbre et Wikidata dans l'autre.
+function identityKeys(g, id) {
+  const n = g.nodes.get(id), k = [id];
+  if (n?.wikidata) k.push('wd:' + n.wikidata);
+  return k;
+}
+
+export function findKinship(gA, gB) {
+  const A = ascend(gA), B = ascend(gB);
+  const index = new Map();
+  for (const [id, d] of B.dist) {
+    for (const k of identityKeys(gB, id)) {
+      if (!index.has(k) || B.dist.get(index.get(k)) > d) index.set(k, id);
+    }
+  }
+  let best = [], score = Infinity;
+  for (const [id, d1] of A.dist) {
+    const idB = identityKeys(gA, id).map(k => index.get(k)).find(Boolean);
+    if (!idB) continue;
+    const d2 = B.dist.get(idB);
+    const s = (d1 + d2) * 1000 + Math.max(d1, d2);
+    if (s < score) { score = s; best = []; }
+    if (s === score) best.push({ a: id, b: idB, d1, d2 });
+  }
+  if (!best.length) return null;
+
+  const g = new Graph();
+  const copy = (src, id, gen) => {
+    const { gen: _g, _genSet, ...data } = src.nodes.get(id);
+    g.upsert(id, data);
+    g.setGen(id, gen);
+  };
+  const kind = (src, a, s) => src.edges.get(a + '>' + s)?.kind || 'theses';
+  for (const ca of best) {
+    copy(gA, ca.a, 0);
+    let cur = ca.a, depth = 0;
+    while (cur !== gA.rootId) {
+      const s = A.next.get(cur);
+      copy(gA, s, ++depth);
+      g.link(cur, s, kind(gA, cur, s));
+      cur = s;
+    }
+    let prev = ca.a; cur = ca.b; depth = 0;
+    while (cur !== gB.rootId) {
+      const s = B.next.get(cur);
+      copy(gB, s, ++depth);
+      g.link(prev, s, kind(gB, cur, s));
+      prev = s; cur = s;
+    }
+  }
+  g.focus = [gA.rootId, gB.rootId];
+  return { graph: g, d1: best[0].d1, d2: best[0].d2, ancestors: best.map(b => g.nodes.get(b.a)) };
+}
+
+// Nom de la relation, à la manière de la généalogie familiale.
+export function kinshipLabel(d1, d2) {
+  if (!d1 && !d2) return { short: 'la même personne', long: 'Il s\'agit de la même personne.' };
+  const anc = n => n === 1 ? 'directeur ou directrice de thèse' : n === 2 ? 'grand-parent académique' : n === 3 ? 'arrière-grand-parent académique' : `ancêtre académique à la ${n}ᵉ génération`;
+  if (!d1) return { short: anc(d2), direct: 'A' };
+  if (!d2) return { short: anc(d1), direct: 'B' };
+  const c = Math.min(d1, d2) - 1, r = Math.abs(d1 - d2);
+  const gap = r ? ` avec ${r} génération${r > 1 ? 's' : ''} d'écart` : '';
+  if (c === 0 && !r) return { short: 'frères et sœurs de thèse', note: 'Même directeur ou directrice de thèse.' };
+  if (c === 0) return { short: `${'grand-'.repeat(r - 1)}oncle ou tante et ${'petit-'.repeat(r - 1)}neveu ou nièce de thèse` };
+  const name = c === 1 ? 'cousins germains' : c === 2 ? 'cousins issus de germains' : `cousins au ${c}ᵉ degré`;
+  return { short: `${name} de thèse${gap}` };
 }
