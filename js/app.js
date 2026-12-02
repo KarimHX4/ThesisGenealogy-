@@ -1,6 +1,6 @@
-import * as api from './api.js?v=9';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=9';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=9';
+import * as api from './api.js?v=10';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=10';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=10';
 
 {
 const $ = s => document.querySelector(s);
@@ -544,7 +544,10 @@ async function showPerson(id) {
     render(true);
     summarizePerson();
     status('');
-    if (!matchMedia('(max-width: 900px)').matches) select(g.rootId);
+    if (!matchMedia('(max-width: 900px)').matches) {
+      select(g.rootId);
+      requestAnimationFrame(() => smartFit()); // la fiche réduit la largeur : on recentre
+    }
   } catch (err) {
     if (seq !== state.seq) return;
     status('');
