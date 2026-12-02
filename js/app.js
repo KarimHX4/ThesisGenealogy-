@@ -1,6 +1,6 @@
-import * as api from './api.js?v=10';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=10';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=10';
+import * as api from './api.js?v=11';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=11';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=11';
 
 {
 const $ = s => document.querySelector(s);
@@ -308,7 +308,16 @@ function highlight() {
     try { await navigator.clipboard.writeText(location.href); status('Lien copié', false, 2500); }
     catch { status(location.href, false, 8000); }
   };
-  new ResizeObserver(() => { if (state.graph && !pts.size) applyT(); }).observe(els.canvas);
+  // quand la zone change de taille (fiche ouverte, fenêtre redimensionnée), le centre de la vue reste fixe
+  let lastSize = null;
+  new ResizeObserver(() => {
+    const W = els.svg.clientWidth, H = els.svg.clientHeight;
+    if (lastSize && state.graph && W && H) {
+      const dx = (W - lastSize.W) / 2, dy = (H - lastSize.H) / 2;
+      if (dx || dy) panBy(dx, dy);
+    }
+    if (W && H) lastSize = { W, H };
+  }).observe(els.svg);
 }
 
 // ---------- fiche détaillée ----------
@@ -546,7 +555,6 @@ async function showPerson(id) {
     status('');
     if (!matchMedia('(max-width: 900px)').matches) {
       select(g.rootId);
-      requestAnimationFrame(() => smartFit()); // la fiche réduit la largeur : on recentre
     }
   } catch (err) {
     if (seq !== state.seq) return;
