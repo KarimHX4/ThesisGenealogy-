@@ -278,6 +278,31 @@ export async function wikidataAncestors(q) {
   }));
 }
 
+// Encadrants déclarés sur Wikidata (P184 « directeur de thèse », qui inclut souvent
+// les co-encadrants) pour une liste de personnes identifiées par IdRef (P269).
+// Retourne Map idref -> { qid, advisors: [{ qid, label, idref }] }.
+export async function wikidataAdvisorsByIdref(idrefs) {
+  const out = new Map();
+  const list = [...new Set(idrefs)].filter(x => /^\d{8}[\dX]$/i.test(x));
+  for (let i = 0; i < list.length; i += 60) {
+    const chunk = list.slice(i, i + 60);
+    const r = await sparql(`SELECT ?idref ?p ?adv ?advLabel ?advIdref WHERE {
+      VALUES ?idref { ${chunk.map(x => `"${x}"`).join(' ')} }
+      ?p wdt:P269 ?idref .
+      OPTIONAL { ?p wdt:P184 ?adv . OPTIONAL { ?adv wdt:P269 ?advIdref } }
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "fr,en,mul". }
+    } LIMIT 2000`);
+    for (const b of r?.results?.bindings || []) {
+      const id = val(b, 'idref');
+      const cur = out.get(id) || { qid: qid(val(b, 'p')), advisors: [] };
+      const a = qid(val(b, 'adv'));
+      if (a && !cur.advisors.some(x => x.qid === a)) cur.advisors.push({ qid: a, label: val(b, 'advLabel'), idref: val(b, 'advIdref') });
+      out.set(id, cur);
+    }
+  }
+  return out;
+}
+
 // Informations de base d'une entité (pour la personne de départ).
 export async function wikidataInfo(q) {
   const r = await sparql(`SELECT ?born ?died ?mgp WHERE {

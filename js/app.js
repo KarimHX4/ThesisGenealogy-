@@ -1,6 +1,6 @@
-import * as api from './api.js?v=14';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph, findKinship, kinshipLabel } from './genealogy.js?v=14';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=14';
+import * as api from './api.js?v=15';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel } from './genealogy.js?v=15';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=15';
 
 {
 const $ = s => document.querySelector(s);
@@ -396,8 +396,19 @@ ${t.etab ? `<dt>Établissement</dt><dd>${esc(t.etab)}</dd>` : ''}
   const dirIds = new Set(advisors.map(a => a.id));
   const extraDirs = (t?.directeurs || []).filter(d => !dirIds.has(d.id));
   if (advisors.length || extraDirs.length) {
-    html += `<h4>Thèse dirigée par</h4><ul>${advisors.map(a => `<li>${personButton(a.id, a.name)}${a.source === 'wikidata' ? ' <small class="tag">Wikidata</small>' : ''}</li>`).join('')}
+    const kindTag = a => {
+      const k = g.edges.get(a.id + '>' + n.id)?.kind;
+      if (k === 'manual') return ` <small class="tag acc">ajouté</small> <button type="button" class="plink rm" data-rm="${esc(a.id)}">Retirer</button>`;
+      if (k === 'wikidata' || k === 'probable') return ' <small class="tag">Wikidata</small>';
+      return '';
+    };
+    html += `<h4>Encadrement de la thèse</h4><ul>${advisors.map(a => `<li>${personButton(a.id, a.name)}${kindTag(a)}</li>`).join('')}
 ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
+  }
+  if (n.source === 'theses' && state.graphKind !== 'lab') {
+    html += `<div class="addenc"><button type="button" class="plink" data-act="addenc">+ Ajouter un encadrant ou une encadrante</button>
+<div class="addenc-form" hidden><label for="enc-in" class="sr-only">Encadrant à ajouter</label><input id="enc-in" type="search" placeholder="Prénom et nom de l'encadrant" autocomplete="off"><ul id="enc-s" class="suggest" role="listbox" hidden></ul>
+<p class="sub">Pour un co-encadrant absent de theses.fr. L'ajout est gardé dans ce navigateur.</p></div></div>`;
   }
   if (n.wdMatch === 'nom' && advisors.some(a => a.source === 'wikidata')) {
     html += `<p class="warn">Directeur trouvé sur Wikidata en rapprochant le nom « ${esc(n.name)} » : vérifiez qu'il s'agit bien de la même personne.</p>`;
@@ -413,7 +424,7 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   const acts = [];
   if (n.source === 'theses' && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre de ${esc(n.name)}</button>`);
   if (n.source === 'theses' && !n.expanded && (n.nbDoctorants || !n.loaded) && students.length < (n.nbDoctorants || 1)) acts.push(`<button type="button" class="btn" data-act="down">Afficher ses doctorants${n.nbDoctorants ? ` (${n.nbDoctorants})` : ''}</button>`);
-  if (!advisors.length && state.graphKind === 'person') acts.push(`<button type="button" class="btn" data-act="up">Chercher ses directeurs de thèse</button>`);
+  if (!advisors.length && state.graphKind === 'person') acts.push(`<button type="button" class="btn" data-act="up">Chercher ses encadrants de thèse</button>`);
   if (acts.length) html += `<div class="actions">${acts.join('')}</div>`;
 
   const links = [];
@@ -431,8 +442,31 @@ els.panel.addEventListener('click', async e => {
   if (e.target.closest('.close')) return closePanel();
   const go = e.target.closest('[data-go]');
   if (go) { select(go.dataset.go); centerOn(go.dataset.go); return; }
+  const rm = e.target.closest('[data-rm]');
+  if (rm) {
+    removeManualAdvisor(state.graph, state.selected, rm.dataset.rm);
+    render(false); renderPanel();
+    return;
+  }
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
+  if (act === 'addenc') {
+    const form = els.panel.querySelector('.addenc-form');
+    form.hidden = false;
+    const studentId = state.selected;
+    personPicker($('#enc-in'), $('#enc-s'), async it => {
+      if (it.id === studentId) return;
+      status('Ajout de l\'encadrant et de sa lignée…', true);
+      try {
+        await addManualAdvisor(state.graph, studentId, { id: it.id, name: it.title, nom: it.nom, prenom: it.prenom }, els.wd.checked);
+        render(false);
+        if (state.selected === studentId) renderPanel();
+        status('Encadrant ajouté', false, 2500);
+      } catch (err) { status(err.message || 'Erreur', false, 5000); }
+    });
+    $('#enc-in').focus();
+    return;
+  }
   const g = state.graph, id = state.selected;
   if (act === 'root') { location.hash = 'p=' + encodeURIComponent(id); return; }
   const btn = e.target.closest('button');
@@ -440,10 +474,10 @@ els.panel.addEventListener('click', async e => {
   try {
     if (act === 'down') { status('Chargement des doctorants…', true); await addDescendants(g, id, 1); }
     if (act === 'up') {
-      status('Recherche des directeurs…', true);
+      status('Recherche des encadrants…', true);
       const before = g.nodes.size;
-      await addAdvisors(g, id);
-      if (g.nodes.size === before) status('Aucun directeur trouvé dans theses.fr ni Wikidata', false, 4000);
+      await addAdvisors(g, id, els.wd.checked);
+      if (g.nodes.size === before) status('Aucun encadrant trouvé dans theses.fr ni Wikidata', false, 4000);
     }
     render(false);
     renderPanel();
@@ -740,7 +774,7 @@ function personItems(res) {
       title: api.fullName(p),
       meta: [roles, (p.disciplines || [])[0], (p.etablissements || [])[0]].filter(Boolean).join(' · '),
       hash: 'p=' + encodeURIComponent(p.id),
-      id: p.id,
+      id: p.id, nom: p.nom, prenom: p.prenom,
     };
   });
 }
@@ -859,7 +893,7 @@ els.tabK.onclick = () => { if (state.mode !== 'kin') setMode('kin'); };
 
 // ---------- cousinage ----------
 // Petit champ de recherche de personne avec suggestions (réutilisé deux fois).
-function personPicker(input, list) {
+function personPicker(input, list, onPick) {
   let items = [], idx = -1, timer, seq = 0;
   const hide = () => { list.hidden = true; };
   const show = (its, info) => {
@@ -871,6 +905,7 @@ function personPicker(input, list) {
   const pick = i => {
     const it = items[i]; if (!it) return;
     input.value = it.title; input.dataset.id = it.id; input.classList.add('ok'); hide();
+    onPick?.(it);
   };
   input.addEventListener('input', () => {
     delete input.dataset.id; input.classList.remove('ok');

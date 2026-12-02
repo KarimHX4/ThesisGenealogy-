@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=14';
+import * as api from './api.js?v=15';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -84,7 +84,7 @@ export function nodeFromPerson(p) {
 function nodeFromRef(ref, extra = {}) {
   return {
     id: ref.id, nom: ref.nom, prenom: ref.prenom,
-    name: api.fullName(ref), source: 'theses', loaded: false, ...extra,
+    name: api.fullName(ref) || ref.name || '', source: 'theses', loaded: false, ...extra,
   };
 }
 
@@ -93,6 +93,75 @@ export async function loadPerson(g, id) {
   const p = await api.getPerson(id);
   if (!p) return null;
   return g.upsert(p.id, nodeFromPerson(p));
+}
+
+// ---- Encadrants ajoutés à la main (gardés dans ce navigateur)
+const MANUAL_KEY = 'tg-encadrants-v1';
+function readManual() {
+  try { return JSON.parse(localStorage.getItem(MANUAL_KEY) || '{}'); } catch { return {}; }
+}
+export function manualAdvisors(studentId) { return readManual()[studentId] || []; }
+export function setManualAdvisor(studentId, adv, remove = false) {
+  const all = readManual();
+  const list = (all[studentId] || []).filter(a => a.id !== adv.id);
+  if (!remove) list.push({ id: adv.id, nom: adv.nom || '', prenom: adv.prenom || '', name: adv.name || '' });
+  if (list.length) all[studentId] = list; else delete all[studentId];
+  try { localStorage.setItem(MANUAL_KEY, JSON.stringify(all)); } catch { /* stockage indisponible */ }
+}
+
+const isPpnId = id => /^\d{8}[\dX]$/i.test(id);
+const normName = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+
+// Remonte les encadrants génération par génération à partir de `frontier`.
+// Parents retenus : directeurs et co-directeurs (theses.fr), encadrants déclarés sur Wikidata,
+// encadrants ajoutés à la main. Les nœuds sans aucun parent sont ajoutés à `roots`.
+async function ascend(g, frontier, up, { wikidata = true, report, roots = [] } = {}) {
+  for (let step = 1; step <= up && frontier.length; step++) {
+    const next = [];
+    await Promise.all(frontier.map(id => {
+      const n = g.nodes.get(id);
+      return n.source === 'theses' && !n.loaded ? loadPerson(g, id).catch(() => null) : null;
+    }));
+    const wd = wikidata ? await api.wikidataAdvisorsByIdref(frontier.filter(isPpnId)).catch(() => new Map()) : new Map();
+    for (const id of frontier) {
+      const n = g.nodes.get(id);
+      const parents = [];
+      const has = (pid, name) => parents.some(p => p.id === pid || (name && normName(p.name) === normName(name)));
+      for (const t of n.theses || []) {
+        for (const d of t.directeurs) {
+          if (d.id && !has(d.id)) parents.push({ id: d.id, name: api.fullName(d), data: nodeFromRef(d), kind: 'theses' });
+        }
+      }
+      for (const m of manualAdvisors(id)) {
+        if (has(m.id)) continue;
+        const data = m.id.startsWith('wd:') ? { name: m.name, source: 'wikidata', wikidata: m.id.slice(3), loaded: true } : nodeFromRef(m);
+        parents.push({ id: m.id, name: m.name || api.fullName(m), data, kind: 'manual' });
+      }
+      const w = wd.get(id);
+      if (w) {
+        if (!n.wikidata) { n.wikidata = w.qid; n.wdMatch = 'idref'; }
+        for (const a of w.advisors) {
+          const pid = a.idref && isPpnId(a.idref) ? a.idref : 'wd:' + a.qid;
+          if (has(pid, a.label)) continue;
+          const data = pid.startsWith('wd:')
+            ? { name: a.label, source: 'wikidata', wikidata: a.qid, wdMatch: 'wikidata', loaded: true }
+            : { name: a.label, source: 'theses', wikidata: a.qid, loaded: false };
+          parents.push({ id: pid, name: a.label, data, kind: 'wikidata' });
+        }
+      }
+      if (!parents.length) { roots.push(id); continue; }
+      for (const p of parents) {
+        const fresh = !g.nodes.has(p.id);
+        g.upsert(p.id, p.data);
+        if (fresh) { g.setGen(p.id, n.gen - 1); next.push(p.id); }
+        g.link(p.id, id, p.kind);
+      }
+    }
+    await Promise.all(next.filter(id => g.nodes.get(id).source === 'theses').map(id => loadPerson(g, id).catch(() => null)));
+    report?.(`Ancêtres : ${g.nodes.size} personnes`);
+    frontier = next;
+  }
+  return roots;
 }
 
 /**
@@ -109,37 +178,9 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
   const report = msg => onProgress?.(msg, g);
   report('Personne chargée');
 
-  // ---- ascendance theses.fr
-  let frontier = [root.id];
-  const roots = []; // nœuds sans directeur connu dans theses.fr
-  for (let gen = 1; gen <= up && frontier.length; gen++) {
-    const next = [];
-    await Promise.all(frontier.map(async id => {
-      const n = g.nodes.get(id);
-      if (!n.loaded) { try { await loadPerson(g, id); } catch { /* on garde le nœud partiel */ } }
-      const dirs = new Map();
-      for (const t of n.theses || []) for (const d of t.directeurs) if (d.id) dirs.set(d.id, d);
-      if (!dirs.size) { roots.push(id); return; }
-      for (const d of dirs.values()) {
-        const fresh = !g.nodes.has(d.id);
-        g.upsert(d.id, nodeFromRef(d));
-        if (fresh) { g.setGen(d.id, -gen); next.push(d.id); }
-        g.link(d.id, id, 'theses');
-      }
-    }));
-    // charge les directeurs de cette génération (leurs propres thèses)
-    await Promise.all(next.map(id => loadPerson(g, id).catch(() => null)));
-    report(`Génération ${gen} : ${g.nodes.size} personnes`);
-    frontier = next;
-  }
-  // nœuds du dernier niveau : on ne sait pas s'ils ont des directeurs → testés pour Wikidata seulement s'il reste de la marge
-  for (const id of frontier) {
-    const n = g.nodes.get(id);
-    const hasDirs = (n.theses || []).some(t => t.directeurs.length);
-    if (!hasDirs) roots.push(id);
-  }
+  const roots = await ascend(g, [root.id], up, { wikidata, report });
 
-  // ---- compléments Wikidata (thèses antérieures à 1985, à l'étranger…)
+  // ---- lignées Wikidata au-delà de theses.fr (thèses antérieures à 1985, à l'étranger…)
   if (wikidata) {
     report('Recherche de compléments sur Wikidata…');
     const candidates = [...new Set(roots)].filter(id => -g.nodes.get(id).gen < up);
@@ -147,14 +188,13 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
     report('Compléments Wikidata intégrés');
   }
 
-  // ---- descendance
   if (down > 0) await addDescendants(g, root.id, down, report);
   return g;
 }
 
 async function extendWithWikidata(g, id, up) {
   const n = g.nodes.get(id);
-  const m = await api.findWikidata(n);
+  const m = n.wikidata ? { qid: n.wikidata, match: n.wdMatch || 'wikidata' } : await api.findWikidata(n);
   if (!m) return;
   n.wikidata = m.qid;
   n.wdMatch = m.match;
@@ -254,23 +294,42 @@ export async function addDescendants(g, id, depth = Infinity, report) {
   return g;
 }
 
-// Ajoute les directeurs d'un nœud (remonter d'une génération à la demande).
-export async function addAdvisors(g, id) {
-  let n = g.nodes.get(id);
-  if (!n.loaded && n.source === 'theses') n = await loadPerson(g, id) || n;
-  const added = [];
-  for (const t of n.theses || []) {
-    for (const d of t.directeurs) {
-      if (!d.id) continue;
-      const fresh = !g.nodes.has(d.id);
-      g.upsert(d.id, nodeFromRef(d));
-      if (fresh) { g.setGen(d.id, n.gen - 1); added.push(d.id); }
-      g.link(d.id, id, 'theses');
+// Remonte toute l'ascendance d'un nœud (bouton « Chercher ses encadrants »).
+export async function addAdvisors(g, id, wikidata = true) {
+  const before = g.nodes.size;
+  const roots = await ascend(g, [id], Infinity, { wikidata });
+  if (wikidata) await Promise.all(roots.map(r => extendWithWikidata(g, r, Infinity).catch(() => null)));
+  return g.nodes.size - before;
+}
+
+// Ajoute à la main un encadrant à `studentId`, puis remonte sa propre lignée.
+export async function addManualAdvisor(g, studentId, adv, wikidata = true) {
+  setManualAdvisor(studentId, adv);
+  const s = g.nodes.get(studentId);
+  const fresh = !g.nodes.has(adv.id);
+  g.upsert(adv.id, nodeFromRef(adv));
+  if (fresh) g.setGen(adv.id, s.gen - 1);
+  g.link(adv.id, studentId, 'manual');
+  if (fresh) {
+    await loadPerson(g, adv.id).catch(() => null);
+    await addAdvisors(g, adv.id, wikidata);
+  }
+}
+export function removeManualAdvisor(g, studentId, advId) {
+  setManualAdvisor(studentId, { id: advId }, true);
+  g.edges.delete(advId + '>' + studentId);
+  // retire les nœuds qui ne sont plus reliés à rien
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const id of [...g.nodes.keys()]) {
+      if (id === g.rootId || g.focus?.includes(id)) continue;
+      if (!g.studentsOf(id).length && !g.advisorsOf(id).length || (!g.studentsOf(id).length && g.nodes.get(id).gen < 0)) {
+        for (const k of [...g.edges.keys()]) if (k.startsWith(id + '>') || k.endsWith('>' + id)) g.edges.delete(k);
+        g.nodes.delete(id); changed = true;
+      }
     }
   }
-  await Promise.all(added.map(a => loadPerson(g, a).catch(() => null)));
-  if (!added.length && n.source === 'theses') await extendWithWikidata(g, id, -n.gen + 3).catch(() => null);
-  return added.length;
 }
 
 // ---- Laboratoire : graphe directeur → doctorant restreint aux thèses du labo
@@ -308,7 +367,7 @@ export function labGraph(theses) {
 // gA, gB : arbres d'ascendance construits par build() pour chacune.
 // Retourne null si aucun ancêtre commun, sinon le graphe des deux chemins qui
 // descendent de l'ancêtre commun (génération 0) jusqu'aux deux personnes.
-function ascend(g) {
+function ascentDistances(g) {
   const dist = new Map([[g.rootId, 0]]), next = new Map();
   const queue = [g.rootId];
   while (queue.length) {
@@ -330,7 +389,7 @@ function identityKeys(g, id) {
 }
 
 export function findKinship(gA, gB) {
-  const A = ascend(gA), B = ascend(gB);
+  const A = ascentDistances(gA), B = ascentDistances(gB);
   const index = new Map();
   for (const [id, d] of B.dist) {
     for (const k of identityKeys(gB, id)) {
