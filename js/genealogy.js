@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=16';
+import * as api from './api.js?v=17';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -115,14 +115,13 @@ const normName = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
 // Remonte les encadrants génération par génération à partir de `frontier`.
 // Parents retenus : directeurs et co-directeurs (theses.fr), encadrants déclarés sur Wikidata,
 // encadrants ajoutés à la main. Les nœuds sans aucun parent sont ajoutés à `roots`.
-async function ascend(g, frontier, up, { wikidata = true, report, roots = [] } = {}) {
+async function ascend(g, frontier, up, { report, roots = [] } = {}) {
   for (let step = 1; step <= up && frontier.length; step++) {
     const next = [];
     await Promise.all(frontier.map(id => {
       const n = g.nodes.get(id);
       return n.source === 'theses' && !n.loaded ? loadPerson(g, id).catch(() => null) : null;
     }));
-    const wd = wikidata ? await api.wikidataAdvisorsByIdref(frontier.filter(isPpnId)).catch(() => new Map()) : new Map();
     for (const id of frontier) {
       const n = g.nodes.get(id);
       if (n.source === 'theses') n.upExpanded = true;
@@ -137,18 +136,6 @@ async function ascend(g, frontier, up, { wikidata = true, report, roots = [] } =
         if (has(m.id)) continue;
         const data = m.id.startsWith('wd:') ? { name: m.name, source: 'wikidata', wikidata: m.id.slice(3), loaded: true } : nodeFromRef(m);
         parents.push({ id: m.id, name: m.name || api.fullName(m), data, kind: 'manual' });
-      }
-      const w = wd.get(id);
-      if (w) {
-        if (!n.wikidata) { n.wikidata = w.qid; n.wdMatch = 'idref'; }
-        for (const a of w.advisors) {
-          const pid = a.idref && isPpnId(a.idref) ? a.idref : 'wd:' + a.qid;
-          if (has(pid, a.label)) continue;
-          const data = pid.startsWith('wd:')
-            ? { name: a.label, source: 'wikidata', wikidata: a.qid, wdMatch: 'wikidata', loaded: true }
-            : { name: a.label, source: 'theses', wikidata: a.qid, loaded: false };
-          parents.push({ id: pid, name: a.label, data, kind: 'wikidata' });
-        }
       }
       if (!parents.length) { roots.push(id); continue; }
       for (const p of parents) {
@@ -165,6 +152,59 @@ async function ascend(g, frontier, up, { wikidata = true, report, roots = [] } =
   return roots;
 }
 
+// Encadrants déclarés sur Wikidata pour les nœuds `ids` (requêtes groupées).
+// Retourne les nouveaux parents ajoutés au graphe.
+async function addWikidataAdvisors(g, ids) {
+  const todo = ids.filter(id => isPpnId(id) && !g.nodes.get(id)?.wdChecked);
+  if (!todo.length) return [];
+  const wd = await api.wikidataAdvisorsByIdref(todo).catch(() => new Map());
+  const added = [];
+  for (const id of todo) {
+    const n = g.nodes.get(id);
+    n.wdChecked = true;
+    const w = wd.get(id);
+    if (!w) continue;
+    if (!n.wikidata) { n.wikidata = w.qid; n.wdMatch = 'idref'; }
+    const known = g.advisorsOf(id);
+    const names = new Set(known.map(a => normName(g.nodes.get(a)?.name)));
+    for (const a of w.advisors) {
+      const pid = a.idref && isPpnId(a.idref) ? a.idref : 'wd:' + a.qid;
+      if (known.includes(pid) || names.has(normName(a.label))) continue;
+      const fresh = !g.nodes.has(pid);
+      g.upsert(pid, pid.startsWith('wd:')
+        ? { name: a.label, source: 'wikidata', wikidata: a.qid, wdMatch: 'wikidata', loaded: true }
+        : { name: a.label, source: 'theses', wikidata: a.qid, loaded: false });
+      if (fresh) { g.setGen(pid, n.gen - 1); added.push(pid); }
+      g.link(pid, id, 'wikidata');
+    }
+  }
+  return added;
+}
+
+// Complète l'ascendance de `startIds` (déjà remontée sur theses.fr) avec Wikidata :
+// encadrants supplémentaires (par lots), dont on remonte ensuite la lignée,
+// puis lignées anciennes au-delà de theses.fr. `limitGen` : génération la plus haute autorisée.
+async function completeWithWikidata(g, startIds, limitGen = -Infinity, report) {
+  let ids = startIds;
+  for (let round = 0; round < 4 && ids.length; round++) {
+    report?.('Recherche de co-encadrants sur Wikidata…');
+    const added = (await addWikidataAdvisors(g, ids)).filter(id => g.nodes.get(id).gen >= limitGen);
+    const fresh = [];
+    for (const id of added) {
+      const n = g.nodes.get(id);
+      if (n.source !== 'theses') continue;
+      await loadPerson(g, id).catch(() => null);
+      const before = new Set(g.nodes.keys());
+      await ascend(g, [id], n.gen - limitGen, { report });
+      fresh.push(id, ...[...g.nodes.keys()].filter(k => !before.has(k)));
+    }
+    ids = fresh.filter(id => g.nodes.get(id).source === 'theses');
+  }
+  report?.('Lignées anciennes sur Wikidata…');
+  const roots = [...g.nodes.values()].filter(n => n.gen > limitGen && !g.advisorsOf(n.id).length && !n.wdDone);
+  await Promise.all(roots.map(n => { n.wdDone = true; return extendWithWikidata(g, n.id, n.gen - limitGen).catch(() => null); }));
+}
+
 /**
  * Construit l'arbre autour de `rootId`.
  * opts : up (générations d'ancêtres), down (générations de doctorants), wikidata (bool),
@@ -179,15 +219,8 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
   const report = msg => onProgress?.(msg, g);
   report('Personne chargée');
 
-  const roots = await ascend(g, [root.id], up, { wikidata, report });
-
-  // ---- lignées Wikidata au-delà de theses.fr (thèses antérieures à 1985, à l'étranger…)
-  if (wikidata) {
-    report('Recherche de compléments sur Wikidata…');
-    const candidates = [...new Set(roots)].filter(id => -g.nodes.get(id).gen < up);
-    await Promise.all(candidates.map(id => extendWithWikidata(g, id, up + g.nodes.get(id).gen).catch(() => null)));
-    report('Compléments Wikidata intégrés');
-  }
+  await ascend(g, [root.id], up, { report });
+  if (wikidata) await completeWithWikidata(g, [...g.nodes.keys()], -up, report);
 
   if (down > 0) await addDescendants(g, root.id, down, report);
   return g;
@@ -309,10 +342,11 @@ export async function addAdvisors(g, id, wikidata = true, generations = Infinity
     n.upExpanded = true;
     return g.nodes.size - before;
   }
-  const startGen = n.gen;
-  const roots = await ascend(g, [id], generations, { wikidata });
+  const startIds = new Set(g.nodes.keys());
+  await ascend(g, [id], generations, {});
   if (wikidata) {
-    await Promise.all(roots.map(r => extendWithWikidata(g, r, generations - (startGen - g.nodes.get(r).gen)).catch(() => null)));
+    const touched = [id, ...[...g.nodes.keys()].filter(k => !startIds.has(k))];
+    await completeWithWikidata(g, touched, n.gen - generations);
   }
   return g.nodes.size - before;
 }

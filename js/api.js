@@ -31,7 +31,7 @@ function limiter(max) {
   return fn => new Promise((res, rej) => { queue.push({ fn, res, rej }); next(); });
 }
 const limitTheses = limiter(4);
-const limitWd = limiter(2);
+const limitWd = limiter(3);
 
 export class ApiError extends Error {
   constructor(message, kind) { super(message); this.kind = kind; }
@@ -45,8 +45,13 @@ async function getJSON(url, opts = {}, retries = 1) {
   if (MOCK) return MOCK(url);
   let resp;
   try {
-    resp = await fetch(url, { headers: { Accept: 'application/json' }, ...opts });
+    // délai maximal : une requête bloquée ne doit pas figer toute la construction
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), url.includes('wikidata') ? 20000 : 30000);
+    try { resp = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl.signal, ...opts }); }
+    finally { clearTimeout(timer); }
   } catch (e) {
+    if (url.includes('wikidata')) throw new ApiError('Wikidata ne répond pas', 'network');
     if (retries > 0) { await sleep(1500); return getJSON(url, opts, retries - 1); }
     throw new ApiError(`${hostOf(url)} ne répond pas pour le moment (panne ou maintenance de leur côté). Réessayez dans quelques minutes.`, 'network');
   }
@@ -289,14 +294,18 @@ export async function wikidataAdvisorsByIdref(idrefs) {
     const r = await sparql(`SELECT ?idref ?p ?adv ?advLabel ?advIdref WHERE {
       VALUES ?idref { ${chunk.map(x => `"${x}"`).join(' ')} }
       ?p wdt:P269 ?idref .
-      OPTIONAL { ?p wdt:P184 ?adv . OPTIONAL { ?adv wdt:P269 ?advIdref } }
-      SERVICE wikibase:label { bd:serviceParam wikibase:language "fr,en,mul". }
+      OPTIONAL { ?p wdt:P184 ?adv .
+        OPTIONAL { ?adv wdt:P269 ?advIdref }
+        OPTIONAL { ?adv rdfs:label ?advLabel . FILTER(LANG(?advLabel) = "fr") }
+        OPTIONAL { ?adv rdfs:label ?enLabel . FILTER(LANG(?enLabel) = "en") }
+        OPTIONAL { ?adv rdfs:label ?mulLabel . FILTER(LANG(?mulLabel) = "mul") } }
+      BIND(COALESCE(?advLabel, ?enLabel, ?mulLabel) AS ?advLabel2)
     } LIMIT 2000`);
     for (const b of r?.results?.bindings || []) {
       const id = val(b, 'idref');
       const cur = out.get(id) || { qid: qid(val(b, 'p')), advisors: [] };
       const a = qid(val(b, 'adv'));
-      if (a && !cur.advisors.some(x => x.qid === a)) cur.advisors.push({ qid: a, label: val(b, 'advLabel'), idref: val(b, 'advIdref') });
+      if (a && !cur.advisors.some(x => x.qid === a)) cur.advisors.push({ qid: a, label: val(b, 'advLabel2') || val(b, 'advLabel') || a, idref: val(b, 'advIdref') });
       out.set(id, cur);
     }
   }
