@@ -1,6 +1,6 @@
-import * as api from './api.js?v=11';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=11';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=11';
+import * as api from './api.js?v=12';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=12';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=12';
 
 {
 const $ = s => document.querySelector(s);
@@ -163,6 +163,7 @@ function applyT() {
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let animFrame = 0, animLast = 0;
 function setNow(T) {
+  if (els.svg.clientWidth) lastSize = { W: els.svg.clientWidth, H: els.svg.clientHeight };
   cancelAnimationFrame(animFrame); animFrame = 0;
   state.T = { ...T }; state.G = { ...T };
   applyT();
@@ -188,6 +189,19 @@ function animateTo(G) {
     else animFrame = requestAnimationFrame(step);
   };
   animFrame = requestAnimationFrame(step);
+}
+// Quand la zone de l'arbre change de taille (fiche ouverte, fenêtre redimensionnée),
+// le centre de la vue reste fixe. Appelée par un ResizeObserver et directement
+// à l'ouverture / fermeture de la fiche.
+let lastSize = null;
+function syncSize() {
+  const W = els.svg.clientWidth, H = els.svg.clientHeight;
+  if (!W || !H) return;
+  if (lastSize && state.graph) {
+    const dx = (W - lastSize.W) / 2, dy = (H - lastSize.H) / 2;
+    if (dx || dy) panBy(dx, dy);
+  }
+  lastSize = { W, H };
 }
 function panBy(dx, dy) {
   state.T.x += dx; state.T.y += dy;
@@ -308,16 +322,7 @@ function highlight() {
     try { await navigator.clipboard.writeText(location.href); status('Lien copié', false, 2500); }
     catch { status(location.href, false, 8000); }
   };
-  // quand la zone change de taille (fiche ouverte, fenêtre redimensionnée), le centre de la vue reste fixe
-  let lastSize = null;
-  new ResizeObserver(() => {
-    const W = els.svg.clientWidth, H = els.svg.clientHeight;
-    if (lastSize && state.graph && W && H) {
-      const dx = (W - lastSize.W) / 2, dy = (H - lastSize.H) / 2;
-      if (dx || dy) panBy(dx, dy);
-    }
-    if (W && H) lastSize = { W, H };
-  }).observe(els.svg);
+  new ResizeObserver(() => syncSize()).observe(els.svg);
 }
 
 // ---------- fiche détaillée ----------
@@ -339,10 +344,12 @@ async function select(id) {
 function openPanel() {
   els.panel.hidden = false;
   els.stage.classList.remove('nopanel');
+  syncSize();
 }
 function closePanel() {
   els.panel.hidden = true;
   els.stage.classList.add('nopanel');
+  syncSize();
   state.selected = null;
   highlight();
 }
