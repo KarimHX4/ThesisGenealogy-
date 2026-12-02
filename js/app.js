@@ -1,6 +1,6 @@
-import * as api from './api.js?v=18';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=18';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=18';
+import * as api from './api.js?v=19';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=19';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=19';
 
 {
 const $ = s => document.querySelector(s);
@@ -1030,6 +1030,69 @@ async function showKin(idA, idB) {
 
 // ---------- généalogie d'un groupe ----------
 const isPpnText = s => /^\d{8}[\dX]$/i.test(s.trim());
+const groupPicked = new Map(); // nom normalisé -> identifiant choisi dans les suggestions
+
+// Autocomplétion ligne par ligne dans la liste du groupe
+{
+  const ta = els.grpIn, list = $('#grp-s');
+  let items = [], idx = -1, timer, seq = 0;
+  const lineAt = () => {
+    const v = ta.value, pos = ta.selectionStart;
+    const start = v.lastIndexOf('\n', pos - 1) + 1;
+    let end = v.indexOf('\n', pos); if (end < 0) end = v.length;
+    return { start, end, text: v.slice(start, end) };
+  };
+  const hide = () => { list.hidden = true; items = []; idx = -1; };
+  const show = (its) => {
+    items = its; idx = its.length ? 0 : -1;
+    list.innerHTML = its.map((it, i) => `<li role="option" data-i="${i}" aria-selected="${i === 0}"><span class="nm">${esc(it.title)}</span><span class="meta">${esc(it.meta)}</span></li>`).join('');
+    list.hidden = !its.length;
+    // la liste s'affiche juste sous la ligne en cours
+    const lines = ta.value.slice(0, ta.selectionStart).split('\n').length;
+    const lh = parseFloat(getComputedStyle(ta).lineHeight) || 24;
+    list.style.top = Math.min(ta.clientHeight, 12 + lines * lh - ta.scrollTop) + 8 + 'px';
+  };
+  const pick = i => {
+    const it = items[i]; if (!it) return;
+    const { start, end } = lineAt();
+    const v = ta.value;
+    const after = v.slice(end);
+    const insert = it.title + (after.startsWith('\n') ? '' : '\n');
+    ta.value = v.slice(0, start) + insert + after;
+    const caret = start + insert.length + (after.startsWith('\n') ? 1 : 0);
+    ta.setSelectionRange(caret, caret);
+    groupPicked.set(norm(it.title), it.id);
+    hide();
+    ta.focus();
+  };
+  ta.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = lineAt().text.trim();
+    if (q.length < 3 || isPpnText(q) || groupPicked.has(norm(q))) return hide();
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      const [res, comp] = await Promise.all([api.searchPersons(q, 6).catch(() => ({ personnes: [] })), api.completePersons(q)]);
+      if (my !== seq || lineAt().text.trim() !== q) return;
+      const its = personItems(res);
+      for (const c of comp) if (!its.some(i => i.id === c.id) && its.length < 8) its.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id });
+      show(its);
+    }, 250);
+  });
+  ta.addEventListener('keydown', e => {
+    if (list.hidden || !items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      list.querySelectorAll('[role=option]').forEach((li, i) => li.setAttribute('aria-selected', String(i === idx)));
+      list.querySelector(`[data-i="${idx}"]`)?.scrollIntoView({ block: 'nearest' });
+    } else if ((e.key === 'Enter' || e.key === 'Tab') && idx >= 0) { e.preventDefault(); pick(idx); }
+    else if (e.key === 'Escape') hide();
+  });
+  list.addEventListener('pointerdown', e => e.preventDefault());
+  list.addEventListener('click', e => { const li = e.target.closest('[data-i]'); if (li) pick(+li.dataset.i); });
+  ta.addEventListener('blur', () => setTimeout(hide, 150));
+  ta.addEventListener('click', hide);
+}
 els.grpform.addEventListener('submit', async e => {
   e.preventDefault();
   const names = [...new Set(els.grpIn.value.split(/[\n;,]+/).map(x => x.trim()).filter(Boolean))].slice(0, 40);
@@ -1039,6 +1102,7 @@ els.grpform.addEventListener('submit', async e => {
   const ids = [];
   await Promise.all(names.map(async (name, i) => {
     if (isPpnText(name)) { ids[i] = name.trim().toUpperCase(); return; }
+    if (groupPicked.has(norm(name))) { ids[i] = groupPicked.get(norm(name)); return; }
     try {
       const its = personItems(await api.searchPersons(name, 5));
       const exact = its.find(x => norm(x.title) === norm(name));

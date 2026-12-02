@@ -96,6 +96,7 @@ h1 { font: 700 clamp(28px, 4.4vw, 44px)/1.05 var(--serif); margin: 0; text-wrap:
 .grp { display: grid; gap: 8px; max-width: 760px; }
 .grp label { font-size: 14px; color: #cfe0d6; }
 .grp textarea { width: 100%; background: #fff; color: #13211b; border: 0; border-radius: 14px; padding: 12px 14px; font: 16px/1.5 var(--sans); resize: vertical; min-height: 120px; box-shadow: 0 8px 30px rgb(0 0 0 / .25); outline: 0; }
+.grp-box { position: relative; }
 .grp-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; color: #b9cdc2; font-size: 14px; }
 .grp-bar button { border: 0; background: var(--accent); color: #fff; font-weight: 600; padding: 0 18px; min-height: 46px; border-radius: 12px; cursor: pointer; }
 .kinbox ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); display: grid; gap: 2px; }

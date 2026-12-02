@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Literata:ital,opsz,wght@0,7..72,500;0,7..72,600;0,7..72,700;1,7..72,500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=18">
+<link rel="stylesheet" href="css/style.css?v=19">
 </head>
 <body>
 <header class="top">
@@ -58,7 +58,10 @@
 
     <form class="grp" id="grpform" autocomplete="off" hidden>
       <label for="grp-in">Une personne par ligne : prénom et nom, ou identifiant IdRef</label>
-      <textarea id="grp-in" rows="5" spellcheck="false" placeholder="Robin Sultana&#10;Eric Gendron&#10;Cédric Villani"></textarea>
+      <div class="grp-box">
+        <textarea id="grp-in" rows="5" spellcheck="false" placeholder="Robin Sultana&#10;Eric Gendron&#10;Cédric Villani" aria-autocomplete="list" aria-controls="grp-s"></textarea>
+        <ul id="grp-s" class="suggest" role="listbox" hidden></ul>
+      </div>
       <div class="grp-bar"><button type="submit">Construire les arbres</button><span>Jusqu'à 40 personnes. Les lignées communes sont fusionnées.</span></div>
     </form>
 
@@ -159,6 +162,6 @@
   </div>
 </footer>
 
-<script type="module" src="js/app.js?v=18"></script>
+<script type="module" src="js/app.js?v=19"></script>
 </body>
 </html>
