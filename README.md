@@ -1,5 +1,7 @@
 # Généalogie de thèse
 
+**👉 Accéder à la page : [karimhx4.github.io/ThesisGenealogy-](https://karimhx4.github.io/ThesisGenealogy-/)**
+
 Page web statique qui construit l'**arbre généalogique académique** d'un docteur ou d'une doctorante : ses directeurs et directrices de thèse (les « parents »), les directeurs de ceux-ci, et ainsi de suite, ainsi que ses propres doctorants.
 
 ## Fonctionnalités
