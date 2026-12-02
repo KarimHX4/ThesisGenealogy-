@@ -75,11 +75,10 @@ export function fullName(p) {
 }
 
 // ---------- theses.fr : personnes ----------
-// `prefix` : le dernier mot est traité comme un début de nom (« Vill » → Villani).
-export function searchPersons(q, nombre = 8, prefix = false) {
+// Recherche sur mots entiers ; les débuts de noms passent par completePersons().
+export function searchPersons(q, nombre = 8) {
   const terms = luceneTerms(q);
   if (!terms.length) return Promise.resolve({ totalHits: 0, personnes: [] });
-  if (prefix) terms[terms.length - 1] += '*';
   const url = `${THESES_API}/personnes/recherche/?q=${encodeURIComponent(terms.join(' '))}&debut=0&nombre=${nombre}&tri=pertinence`;
   return getJSON(url).then(r => r || { totalHits: 0, personnes: [] });
 }
@@ -93,9 +92,39 @@ export function completePersons(q) {
     .catch(() => []);
 }
 
+// Fiche d'une personne. On la reconstruit à partir de la recherche de thèses
+// (thèses dont elle est l'autrice ou la directrice) : c'est le service le plus fiable
+// de theses.fr. Le service « personne » sert de secours pour les identifiants sans IdRef.
 export function getPerson(id) {
-  return memo('p:' + id, () => limitTheses(() =>
-    getJSON(`${THESES_API}/personnes/personne/${encodeURIComponent(id)}`)));
+  return memo('p:' + id, async () => {
+    let p = null;
+    if (/^\d{8}[\dX]$/i.test(id)) p = await personFromTheses(id);
+    if (!p) {
+      try {
+        p = await limitTheses(() => getJSON(`${THESES_API}/personnes/personne/${encodeURIComponent(id)}`));
+      } catch (e) { if (!p) throw e; }
+    }
+    return p;
+  });
+}
+
+async function personFromTheses(ppn) {
+  const res = await searchTheses(`auteursPpn:(${ppn}) OR directeursPpn:(${ppn})`, { nombre: 500, tri: 'dateAsc' });
+  const list = res.theses || [];
+  if (!list.length) return null;
+  const auteur = [], dirige = [];
+  let who = null;
+  for (const t of list) {
+    const a = (t.auteurs || []).find(x => x.ppn === ppn);
+    const d = (t.directeurs || []).find(x => x.ppn === ppn);
+    who = who || a || d;
+    if (a) auteur.push(t);
+    if (d) dirige.push(t);
+  }
+  return {
+    id: ppn, nom: who?.nom || '', prenom: who?.prenom || '', has_idref: true,
+    theses: { 'auteur': auteur, 'directeur de thèse': dirige },
+  };
 }
 
 // ---------- theses.fr : thèses / laboratoires ----------

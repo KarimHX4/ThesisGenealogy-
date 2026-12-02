@@ -666,7 +666,7 @@ async function suggestPersons(q, auto = false) {
   try {
     // recherche détaillée (début de nom accepté) + autocomplétion theses.fr, fusionnées
     const [res, comp] = await Promise.all([
-      api.searchPersons(q, 8, !auto).catch(err => (auto ? Promise.reject(err) : { totalHits: 0, personnes: [] })),
+      api.searchPersons(q, 8).catch(err => (auto ? Promise.reject(err) : { totalHits: 0, personnes: [] })),
       auto ? [] : api.completePersons(q),
     ]);
     if (my !== sugSeq) return;
