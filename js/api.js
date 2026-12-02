@@ -37,16 +37,22 @@ export class ApiError extends Error {
   constructor(message, kind) { super(message); this.kind = kind; }
 }
 
-async function getJSON(url, opts = {}) {
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hostOf = url => (url.includes('wikidata') ? 'Wikidata' : url.includes('idref') ? 'IdRef' : 'theses.fr');
+
+// Requête JSON avec une nouvelle tentative en cas de coupure ou d'erreur serveur passagère.
+async function getJSON(url, opts = {}, retries = 1) {
   if (MOCK) return MOCK(url);
   let resp;
   try {
     resp = await fetch(url, { headers: { Accept: 'application/json' }, ...opts });
   } catch (e) {
-    throw new ApiError('Le service est injoignable (réseau ou blocage CORS).', 'network');
+    if (retries > 0) { await sleep(1500); return getJSON(url, opts, retries - 1); }
+    throw new ApiError(`${hostOf(url)} ne répond pas pour le moment (panne ou maintenance de leur côté). Réessayez dans quelques minutes.`, 'network');
   }
   if (resp.status === 404) return null;
-  if (!resp.ok) throw new ApiError(`Erreur ${resp.status} du service.`, 'http');
+  if (resp.status >= 500 && retries > 0) { await sleep(1500); return getJSON(url, opts, retries - 1); }
+  if (!resp.ok) throw new ApiError(`${hostOf(url)} a renvoyé une erreur ${resp.status}. Réessayez dans quelques minutes.`, 'http');
   return resp.json();
 }
 

@@ -1,6 +1,6 @@
-import * as api from './api.js?v=13';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph, findKinship, kinshipLabel } from './genealogy.js?v=13';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=13';
+import * as api from './api.js?v=14';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph, findKinship, kinshipLabel } from './genealogy.js?v=14';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=14';
 
 {
 const $ = s => document.querySelector(s);
@@ -574,7 +574,7 @@ async function showPerson(id) {
     els.toolbar.hidden = true;
     els.empty.hidden = false;
     els.empty.innerHTML = `<div><h2>Impossible de construire l'arbre</h2><p class="error">${esc(err.message || 'Erreur inconnue')}</p>
-<p>${err.kind === 'network' ? 'Vérifiez votre connexion. Si le problème persiste, theses.fr est peut-être en maintenance.' : 'Essayez une autre orthographe ou une autre personne.'}</p></div>`;
+<p>${err.kind === 'notfound' ? 'Essayez une autre orthographe ou une autre personne.' : 'La page interroge theses.fr en direct : quand leur service est en panne, elle ne peut rien afficher. Vous pouvez vérifier sur <a href="https://theses.fr" target="_blank" rel="noopener">theses.fr</a>.'}</p></div>`;
   }
 }
 
