@@ -1,6 +1,6 @@
-import * as api from './api.js?v=5';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=5';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=5';
+import * as api from './api.js?v=6';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=6';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=6';
 
 {
 const $ = s => document.querySelector(s);
@@ -22,6 +22,7 @@ const state = {
   selected: null,
   pos: new Map(),
   T: { k: 1, x: 0, y: 0 },
+  G: null,
   seq: 0,
   list: false,
   labData: null,
@@ -147,44 +148,78 @@ function applyT() {
   const vp = els.svg.querySelector('#vp');
   if (vp) vp.setAttribute('transform', `translate(${state.T.x},${state.T.y}) scale(${state.T.k})`);
 }
+
+// ---- transitions douces : state.T = vue affichée, state.G = vue visée
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let animFrame = 0, animLast = 0;
+function setNow(T) {
+  cancelAnimationFrame(animFrame); animFrame = 0;
+  state.T = { ...T }; state.G = { ...T };
+  applyT();
+}
+function animateTo(G) {
+  if (reduceMotion.matches) return setNow(G);
+  state.G = { ...G };
+  if (animFrame) return;
+  animLast = performance.now();
+  const step = now => {
+    const dt = Math.min(64, now - animLast); animLast = now;
+    const a = 1 - Math.pow(0.8, dt / 16.7); // ~20 % du chemin restant par image à 60 i/s
+    const T = state.T, Gl = state.G;
+    // le zoom est interpolé en échelle logarithmique, le point visé reste fixe
+    const k = Math.exp(Math.log(T.k) + (Math.log(Gl.k) - Math.log(T.k)) * a);
+    const r = (k - T.k) / (Gl.k - T.k || 1);
+    T.x += (Gl.x - T.x) * (Math.abs(Gl.k - T.k) > 1e-6 ? r : a);
+    T.y += (Gl.y - T.y) * (Math.abs(Gl.k - T.k) > 1e-6 ? r : a);
+    T.k = k;
+    applyT();
+    const done = Math.abs(Gl.k - T.k) / Gl.k < 0.001 && Math.abs(Gl.x - T.x) < 0.5 && Math.abs(Gl.y - T.y) < 0.5;
+    if (done) { state.T = { ...Gl }; applyT(); animFrame = 0; }
+    else animFrame = requestAnimationFrame(step);
+  };
+  animFrame = requestAnimationFrame(step);
+}
+function panBy(dx, dy) {
+  state.T.x += dx; state.T.y += dy;
+  if (state.G) { state.G.x += dx; state.G.y += dy; }
+  applyT();
+}
+
 // Vue initiale : tout l'arbre s'il reste lisible, sinon zoom lisible centré sur la personne.
 function smartFit() {
-  fitView();
+  const T = fitTransform();
   const min = 0.62;
-  if (state.T.k >= min) return;
+  if (T.k >= min) return setNow(T);
   const target = state.graph?.rootId && state.pos.get(state.graph.rootId);
   const W = els.svg.clientWidth, H = els.svg.clientHeight;
   const b = bounds(state.pos);
   const cx = target ? target.x : (b.x0 + b.x1) / 2;
   const cy = target ? target.y - H * 0.18 / min : b.y0 + H / 2 / min - 40;
-  state.T = { k: min, x: W / 2 - min * cx, y: H / 2 - min * cy };
-  applyT();
+  setNow({ k: min, x: W / 2 - min * cx, y: H / 2 - min * cy });
 }
-function fitView() {
+function fitTransform() {
   const b = bounds(state.pos);
   const left = state.graphKind === 'person' ? 190 : 20;
   const W = els.svg.clientWidth || 800, H = els.svg.clientHeight || 600;
   const bw = b.x1 - b.x0 + left + 40, bh = b.y1 - b.y0 + 60;
   const k = Math.max(0.1, Math.min(W / bw, H / bh, 1.05));
   const cx = (b.x0 - left + b.x1 + 40) / 2, cy = (b.y0 + b.y1) / 2;
-  state.T = { k, x: W / 2 - k * cx, y: H / 2 - k * cy };
-  applyT();
+  return { k, x: W / 2 - k * cx, y: H / 2 - k * cy };
 }
-function zoomAt(f, px, py) {
-  const T = state.T;
-  const k = Math.min(3, Math.max(0.06, T.k * f));
-  T.x = px - (px - T.x) * (k / T.k);
-  T.y = py - (py - T.y) * (k / T.k);
-  T.k = k;
-  applyT();
+function fitView() { animateTo(fitTransform()); }
+// Zoom autour du point (px, py) de l'écran ; `smooth` : transition animée.
+function zoomAt(f, px, py, smooth = true) {
+  const B = smooth && state.G ? state.G : state.T;
+  const k = Math.min(3, Math.max(0.06, B.k * f));
+  const G = { k, x: px - (px - B.x) * (k / B.k), y: py - (py - B.y) * (k / B.k) };
+  smooth ? animateTo(G) : setNow(G);
 }
 function centerOn(id) {
   const p = state.pos.get(id);
   if (!p) return;
   const W = els.svg.clientWidth, H = els.svg.clientHeight;
-  state.T.x = W / 2 - state.T.k * p.x;
-  state.T.y = H / 2 - state.T.k * p.y;
-  applyT();
+  const k = (state.G || state.T).k;
+  animateTo({ k, x: W / 2 - k * p.x, y: H / 2 - k * p.y });
 }
 
 function highlight() {
@@ -210,14 +245,14 @@ function highlight() {
     if (pts.size === 2 && pinch) {
       const [a, b] = [...pts.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      state.T.x += m.x - pinch.m.x; state.T.y += m.y - pinch.m.y;
-      zoomAt(d / pinch.d, m.x, m.y);
+      setNow(state.T);
+      panBy(m.x - pinch.m.x, m.y - pinch.m.y);
+      zoomAt(d / pinch.d, m.x, m.y, false);
       pinch = { d, m };
     } else if (pts.size === 1 && last) {
       const p = local(e);
-      state.T.x += p.x - last.x; state.T.y += p.y - last.y; last = p;
+      panBy(p.x - last.x, p.y - last.y); last = p;
       if (start && Math.hypot(p.x - start.x, p.y - start.y) > 6) { start.moved = true; els.svg.classList.add('dragging'); }
-      applyT();
     }
   });
   const end = e => {
@@ -235,15 +270,18 @@ function highlight() {
   els.svg.addEventListener('wheel', e => {
     e.preventDefault();
     const p = local(e);
-    zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), p.x, p.y);
+    // molette normalisée (pixels / lignes / pages) et bornée : chaque cran zoome d'environ 10 %
+    let d = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+    d = Math.max(-100, Math.min(100, d));
+    zoomAt(Math.exp(-d * (e.ctrlKey ? 0.006 : 0.001)), p.x, p.y);
   }, { passive: false });
   els.svg.addEventListener('keydown', e => {
     const n = e.target.closest?.('.node');
     if (n && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(n.dataset.id); }
   });
   const mid = () => ({ x: els.svg.clientWidth / 2, y: els.svg.clientHeight / 2 });
-  $('#z-in').onclick = () => { const m = mid(); zoomAt(1.25, m.x, m.y); };
-  $('#z-out').onclick = () => { const m = mid(); zoomAt(0.8, m.x, m.y); };
+  $('#z-in').onclick = () => { const m = mid(); zoomAt(1.3, m.x, m.y); };
+  $('#z-out').onclick = () => { const m = mid(); zoomAt(1 / 1.3, m.x, m.y); };
   $('#z-fit').onclick = () => fitView();
   $('#v-list').onclick = () => toggleList(true);
   $('#exp-svg').onclick = exportSvg;
