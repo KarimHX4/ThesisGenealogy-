@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=15';
+import * as api from './api.js?v=16';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -125,6 +125,7 @@ async function ascend(g, frontier, up, { wikidata = true, report, roots = [] } =
     const wd = wikidata ? await api.wikidataAdvisorsByIdref(frontier.filter(isPpnId)).catch(() => new Map()) : new Map();
     for (const id of frontier) {
       const n = g.nodes.get(id);
+      if (n.source === 'theses') n.upExpanded = true;
       const parents = [];
       const has = (pid, name) => parents.some(p => p.id === pid || (name && normName(p.name) === normName(name)));
       for (const t of n.theses || []) {
@@ -184,7 +185,7 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
   if (wikidata) {
     report('Recherche de compléments sur Wikidata…');
     const candidates = [...new Set(roots)].filter(id => -g.nodes.get(id).gen < up);
-    await Promise.all(candidates.map(id => extendWithWikidata(g, id, up).catch(() => null)));
+    await Promise.all(candidates.map(id => extendWithWikidata(g, id, up + g.nodes.get(id).gen).catch(() => null)));
     report('Compléments Wikidata intégrés');
   }
 
@@ -192,7 +193,8 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
   return g;
 }
 
-async function extendWithWikidata(g, id, up) {
+// Prolonge la lignée d'un nœud par Wikidata, sur au plus `maxDepth` générations au-dessus de lui.
+async function extendWithWikidata(g, id, maxDepth = Infinity) {
   const n = g.nodes.get(id);
   const m = n.wikidata ? { qid: n.wikidata, match: n.wdMatch || 'wikidata' } : await api.findWikidata(n);
   if (!m) return;
@@ -216,12 +218,14 @@ async function extendWithWikidata(g, id, up) {
   }
   let frontier = [m.qid];
   const seen = new Set(frontier);
+  const depth = new Map([[m.qid, 0]]);
   while (frontier.length) {
     const next = [];
     for (const q of frontier) {
       const sid = resolve(q);
       const sgen = g.nodes.get(sid).gen;
-      if (-sgen >= up) continue;
+      if (depth.get(q) >= maxDepth) continue;
+      g.nodes.get(sid).upExpanded = true;
       for (const r of byStudent.get(q) || []) {
         const aid = resolve(r.advisor, r);
         const fresh = !g.nodes.has(aid);
@@ -231,7 +235,7 @@ async function extendWithWikidata(g, id, up) {
         });
         if (fresh) g.setGen(aid, sgen - 1);
         g.link(aid, sid, sid === id && n.wdMatch === 'nom' ? 'probable' : 'wikidata');
-        if (!seen.has(r.advisor)) { seen.add(r.advisor); next.push(r.advisor); }
+        if (!seen.has(r.advisor)) { seen.add(r.advisor); depth.set(r.advisor, depth.get(q) + 1); next.push(r.advisor); }
       }
     }
     frontier = next;
@@ -295,10 +299,21 @@ export async function addDescendants(g, id, depth = Infinity, report) {
 }
 
 // Remonte toute l'ascendance d'un nœud (bouton « Chercher ses encadrants »).
-export async function addAdvisors(g, id, wikidata = true) {
+// Ajoute les encadrants d'un nœud sur `generations` générations (Infinity = toute la lignée).
+// Pendant ascendant de « Afficher ses doctorants ».
+export async function addAdvisors(g, id, wikidata = true, generations = Infinity) {
   const before = g.nodes.size;
-  const roots = await ascend(g, [id], Infinity, { wikidata });
-  if (wikidata) await Promise.all(roots.map(r => extendWithWikidata(g, r, Infinity).catch(() => null)));
+  const n = g.nodes.get(id);
+  if (n.source === 'wikidata') {
+    await extendWithWikidata(g, id, generations).catch(() => null);
+    n.upExpanded = true;
+    return g.nodes.size - before;
+  }
+  const startGen = n.gen;
+  const roots = await ascend(g, [id], generations, { wikidata });
+  if (wikidata) {
+    await Promise.all(roots.map(r => extendWithWikidata(g, r, generations - (startGen - g.nodes.get(r).gen)).catch(() => null)));
+  }
   return g.nodes.size - before;
 }
 
@@ -447,4 +462,73 @@ export function kinshipLabel(d1, d2) {
   if (c === 0) return { short: `${'grand-'.repeat(r - 1)}oncle ou tante et ${'petit-'.repeat(r - 1)}neveu ou nièce de thèse` };
   const name = c === 1 ? 'cousins germains' : c === 2 ? 'cousins issus de germains' : `cousins au ${c}ᵉ degré`;
   return { short: `${name} de thèse${gap}` };
+}
+
+// ---- Généalogie d'un groupe : arbres de plusieurs personnes fusionnés en un seul graphe
+// graphs : arbres construits par build() pour chaque membre (ascendance).
+export function mergeGroup(graphs) {
+  const g = new Graph();
+  // une personne connue par IdRef dans un arbre et seulement par Wikidata dans un autre
+  const alias = new Map(); // qid -> id theses.fr
+  for (const src of graphs) for (const n of src.nodes.values()) if (n.wikidata && !n.id.startsWith('wd:')) alias.set(n.wikidata, n.id);
+  const idOf = id => (id.startsWith('wd:') && alias.has(id.slice(3)) ? alias.get(id.slice(3)) : id);
+  for (const src of graphs) {
+    for (const n of src.nodes.values()) {
+      const { gen: _g, _genSet, ...data } = n;
+      g.upsert(idOf(n.id), { ...data, id: idOf(n.id) });
+    }
+    for (const e of src.edges.values()) g.link(idOf(e.from), idOf(e.to), e.kind);
+  }
+  const members = [...new Set(graphs.map(x => idOf(x.rootId)))];
+  g.focus = members;
+
+  // générations : chaque parent au moins une rangée au-dessus de tous ses élèves
+  const memo = new Map();
+  const level = (id, stack = new Set()) => {
+    if (memo.has(id)) return memo.get(id);
+    if (stack.has(id)) return 0;
+    stack.add(id);
+    const kids = g.studentsOf(id);
+    const v = kids.length ? Math.min(...kids.map(k => level(k, stack))) - 1 : 0;
+    stack.delete(id);
+    memo.set(id, v);
+    return v;
+  };
+  for (const n of g.nodes.values()) { n.gen = level(n.id); n._genSet = true; }
+
+  // distances de chaque membre à ses ancêtres
+  const dist = new Map();
+  for (const m of members) {
+    const d = new Map([[m, 0]]);
+    const q = [m];
+    while (q.length) {
+      const id = q.shift();
+      for (const a of g.advisorsOf(id)) if (!d.has(a)) { d.set(a, d.get(id) + 1); q.push(a); }
+    }
+    dist.set(m, d);
+  }
+  // liens deux à deux : plus proche ancêtre commun
+  const relations = [];
+  for (let i = 0; i < members.length; i++) {
+    for (let j = i + 1; j < members.length; j++) {
+      const A = dist.get(members[i]), B = dist.get(members[j]);
+      let best = null;
+      for (const [id, d1] of A) {
+        const d2 = B.get(id);
+        if (d2 === undefined) continue;
+        const s = (d1 + d2) * 1000 + Math.max(d1, d2);
+        if (!best || s < best.s) best = { s, d1, d2, cas: [id] };
+        else if (s === best.s) best.cas.push(id);
+      }
+      if (best) relations.push({ a: members[i], b: members[j], d1: best.d1, d2: best.d2, ancestors: best.cas });
+    }
+  }
+  relations.sort((x, y) => (x.d1 + x.d2) - (y.d1 + y.d2));
+  // groupes de personnes reliées entre elles
+  const parent = new Map(members.map(m => [m, m]));
+  const find = x => (parent.get(x) === x ? x : (parent.set(x, find(parent.get(x))), parent.get(x)));
+  for (const r of relations) parent.set(find(r.a), find(r.b));
+  const comps = new Map();
+  for (const m of members) { const r = find(m); if (!comps.has(r)) comps.set(r, []); comps.get(r).push(m); }
+  return { graph: g, members, relations, components: [...comps.values()].sort((a, b) => b.length - a.length) };
 }

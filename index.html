@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Literata:ital,opsz,wght@0,7..72,500;0,7..72,600;0,7..72,700;1,7..72,500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=15">
+<link rel="stylesheet" href="css/style.css?v=16">
 </head>
 <body>
 <header class="top">
@@ -28,6 +28,7 @@
       <button role="tab" id="tab-lab" aria-selected="false" aria-controls="view-lab"><span class="par">Par </span>laboratoire</button>
       <button role="tab" id="tab-etab" aria-selected="false" aria-controls="view-lab"><span class="par">Par </span>établissement</button>
       <button role="tab" id="tab-kin" aria-selected="false" aria-controls="view-person">Cousins ?</button>
+      <button role="tab" id="tab-group" aria-selected="false" aria-controls="view-person">Groupe</button>
     </div>
 
     <form class="search" id="search" autocomplete="off" role="search">
@@ -53,6 +54,12 @@
         <ul id="k2s" class="suggest" role="listbox" hidden></ul>
       </div>
       <button type="submit">Chercher le lien</button>
+    </form>
+
+    <form class="grp" id="grpform" autocomplete="off" hidden>
+      <label for="grp-in">Une personne par ligne : prénom et nom, ou identifiant IdRef</label>
+      <textarea id="grp-in" rows="5" spellcheck="false" placeholder="Robin Sultana&#10;Eric Gendron&#10;Cédric Villani"></textarea>
+      <div class="grp-bar"><button type="submit">Construire les arbres</button><span>Jusqu'à 40 personnes. Les lignées communes sont fusionnées.</span></div>
     </form>
 
     <div class="opts" id="opts">
@@ -152,6 +159,6 @@
   </div>
 </footer>
 
-<script type="module" src="js/app.js?v=15"></script>
+<script type="module" src="js/app.js?v=16"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
-import * as api from './api.js?v=15';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel } from './genealogy.js?v=15';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=15';
+import * as api from './api.js?v=16';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=16';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=16';
 
 {
 const $ = s => document.querySelector(s);
@@ -14,6 +14,7 @@ const els = {
   listview: $('#listview'), viewPerson: $('#view-person'), viewLab: $('#view-lab'), lab: $('#lab'),
   tabP: $('#tab-person'), tabL: $('#tab-lab'), tabE: $('#tab-etab'), tabK: $('#tab-kin'),
   kinform: $('#kinform'), k1: $('#k1'), k2: $('#k2'), limit: $('#limit'),
+  tabG: $('#tab-group'), grpform: $('#grpform'), grpIn: $('#grp-in'),
 };
 
 const state = {
@@ -34,6 +35,7 @@ const EXAMPLES = {
   lab: ['LESIA', "Laboratoire de mathématiques d'Orsay", 'Institut Pasteur'],
   etab: ['Observatoire de Paris', 'Université Grenoble Alpes', 'École polytechnique'],
   kin: ['Cédric Villani|Laure Saint-Raymond', 'Robin Sultana|Eric Gendron'],
+  group: ['Cédric Villani|Laure Saint-Raymond|François Golse|Robin Sultana|Eric Gendron'],
 };
 
 // Libellés selon le type d'organisme
@@ -424,7 +426,10 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   const acts = [];
   if (n.source === 'theses' && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre de ${esc(n.name)}</button>`);
   if (n.source === 'theses' && !n.expanded && (n.nbDoctorants || !n.loaded) && students.length < (n.nbDoctorants || 1)) acts.push(`<button type="button" class="btn" data-act="down">Afficher ses doctorants${n.nbDoctorants ? ` (${n.nbDoctorants})` : ''}</button>`);
-  if (!advisors.length && state.graphKind === 'person') acts.push(`<button type="button" class="btn" data-act="up">Chercher ses encadrants de thèse</button>`);
+  if (!n.upExpanded && state.graphKind !== 'lab') {
+    acts.push(`<button type="button" class="btn" data-act="up1">Afficher ses encadrants de thèse</button>`);
+    acts.push(`<button type="button" class="btn" data-act="up">Remonter toute sa lignée</button>`);
+  }
   if (acts.length) html += `<div class="actions">${acts.join('')}</div>`;
 
   const links = [];
@@ -473,10 +478,11 @@ els.panel.addEventListener('click', async e => {
   btn.disabled = true;
   try {
     if (act === 'down') { status('Chargement des doctorants…', true); await addDescendants(g, id, 1); }
-    if (act === 'up') {
+    if (act === 'up' || act === 'up1') {
       status('Recherche des encadrants…', true);
       const before = g.nodes.size;
-      await addAdvisors(g, id, els.wd.checked);
+      await addAdvisors(g, id, els.wd.checked, act === 'up1' ? 1 : Infinity);
+      g.nodes.get(id).upExpanded = true;
       if (g.nodes.size === before) status('Aucun encadrant trouvé dans theses.fr ni Wikidata', false, 4000);
     }
     render(false);
@@ -499,7 +505,7 @@ function renderList() {
   for (const n of g.nodes.values()) { if (!gens.has(n.gen)) gens.set(n.gen, []); gens.get(n.gen).push(n); }
   const order = [...gens.keys()].sort((a, b) => a - b);
   const html = order.map(gen => {
-    const title = state.graphKind === 'kin' ? (gen === 0 ? 'Ancêtre commun' : `${gen}ᵉ génération après l'ancêtre commun`)
+    const title = state.graphKind === 'group' ? `Rangée ${gen - Math.min(...order) + 1}` : state.graphKind === 'kin' ? (gen === 0 ? 'Ancêtre commun' : `${gen}ᵉ génération après l'ancêtre commun`)
       : gen === 0 && state.graphKind === 'person' ? 'Personne de départ' : (genLabel(gen) || `Génération ${gen + 1}`);
     const rows = gens.get(gen).sort((a, b) => (a.thesis?.year || a.born || 0) - (b.thesis?.year || b.born || 0)).map(n => {
       const adv = g.advisorsOf(n.id).map(id => g.nodes.get(id)?.name).filter(Boolean);
@@ -844,6 +850,7 @@ els.examples.addEventListener('click', e => {
   const c = e.target.closest('.chip');
   if (!c) return;
   if (state.mode === 'kin') return kinExample(c.dataset.q);
+  if (state.mode === 'group') { els.grpIn.value = c.dataset.q.split('|').join('\n'); return els.grpform.requestSubmit(); }
   els.q.value = c.dataset.q;
   state.mode === 'person' ? suggestPersons(c.dataset.q, true) : suggestLabs(c.dataset.q);
 });
@@ -859,23 +866,28 @@ function setMode(mode, resetView = true) {
   els.tabL.setAttribute('aria-selected', String(mode === 'lab'));
   els.tabE.setAttribute('aria-selected', String(mode === 'etab'));
   els.tabK.setAttribute('aria-selected', String(mode === 'kin'));
-  const personLike = mode === 'person' || mode === 'kin';
+  els.tabG.setAttribute('aria-selected', String(mode === 'group'));
+  const personLike = mode === 'person' || mode === 'kin' || mode === 'group';
   els.viewPerson.hidden = !personLike;
   els.viewLab.hidden = personLike;
   els.opts.style.display = personLike ? '' : 'none';
-  els.limit.hidden = mode === 'kin';
-  els.form.hidden = mode === 'kin';
+  els.limit.hidden = mode === 'kin' || mode === 'group';
+  els.form.hidden = mode === 'kin' || mode === 'group';
   els.kinform.hidden = mode !== 'kin';
-  if (mode !== 'kin') {
+  els.grpform.hidden = mode !== 'group';
+  if (mode !== 'kin' && mode !== 'group') {
     const ph = mode === 'person' ? 'Prénom et nom' : ORG[mode].ph;
     els.q.placeholder = ph;
     $('#q-label').textContent = mode === 'person' ? "Nom d'un docteur ou d'une doctorante" : ph;
   }
-  els.examples.innerHTML = 'Essayer : ' + EXAMPLES[mode].map(x => `<button type="button" class="chip" data-q="${esc(x)}">${esc(x.replace('|', ' & '))}</button>`).join('');
+  els.examples.innerHTML = 'Essayer : ' + EXAMPLES[mode].map(x => `<button type="button" class="chip" data-q="${esc(x)}">${esc(mode === 'group' ? 'un groupe de 5 chercheurs' : x.replace('|', ' & '))}</button>`).join('');
   if (resetView) {
     hideSuggest();
     els.q.value = '';
-    if (mode === 'kin') {
+    if (mode === 'group') {
+      if (state.graphKind !== 'group') { state.graph = null; els.svg.innerHTML = ''; els.toolbar.hidden = true; els.empty.hidden = false; closePanel(); }
+      if (state.graphKind !== 'group') els.summary.innerHTML = `<div class="kinbox"><h2>La généalogie d'un groupe</h2><p>Collez une liste de noms (une équipe, un jury, une promotion…) : la page construit l'arbre de chacun, fusionne les lignées communes et indique qui est relié à qui.</p></div>`;
+    } else if (mode === 'kin') {
       if (state.graphKind !== 'kin') { state.graph = null; els.svg.innerHTML = ''; els.toolbar.hidden = true; els.empty.hidden = false; closePanel(); }
       els.summary.innerHTML = state.graphKind === 'kin' ? els.summary.innerHTML : `<div class="kinbox"><h2>Deux docteurs sont-ils cousins de thèse ?</h2><p>Indiquez deux personnes : la page remonte leurs lignées de directeurs de thèse et cherche leur plus proche ancêtre académique commun.</p></div>`;
     } else if (mode !== 'person') {
@@ -886,10 +898,11 @@ function setMode(mode, resetView = true) {
     if (mode === 'person') { state.graphKind = 'person'; if (state.graph && state.graph.rootId) render(true); }
   }
 }
-els.tabP.onclick = () => { if (state.mode !== 'person') { history.replaceState(null, '', state.graph?.rootId ? '#p=' + encodeURIComponent(state.graph.rootId) : location.pathname); if (state.graphKind === 'kin') { state.graph = null; state.graphKind = 'person'; closePanel(); } setMode('person'); if (!state.graph?.rootId) { els.svg.innerHTML = ''; els.empty.hidden = false; els.toolbar.hidden = true; els.summary.innerHTML = ''; } else summarizePerson(); } };
+els.tabP.onclick = () => { if (state.mode !== 'person') { history.replaceState(null, '', state.graph?.rootId ? '#p=' + encodeURIComponent(state.graph.rootId) : location.pathname); if (state.graphKind === 'kin' || state.graphKind === 'group') { state.graph = null; state.graphKind = 'person'; closePanel(); } setMode('person'); if (!state.graph?.rootId) { els.svg.innerHTML = ''; els.empty.hidden = false; els.toolbar.hidden = true; els.summary.innerHTML = ''; } else summarizePerson(); } };
 els.tabL.onclick = () => { if (state.mode !== 'lab') setMode('lab'); };
 els.tabE.onclick = () => { if (state.mode !== 'etab') setMode('etab'); };
 els.tabK.onclick = () => { if (state.mode !== 'kin') setMode('kin'); };
+els.tabG.onclick = () => { if (state.mode !== 'group') setMode('group'); };
 
 // ---------- cousinage ----------
 // Petit champ de recherche de personne avec suggestions (réutilisé deux fois).
@@ -1014,10 +1027,115 @@ async function showKin(idA, idB) {
   }
 }
 
+// ---------- généalogie d'un groupe ----------
+const isPpnText = s => /^\d{8}[\dX]$/i.test(s.trim());
+els.grpform.addEventListener('submit', async e => {
+  e.preventDefault();
+  const names = [...new Set(els.grpIn.value.split(/[\n;,]+/).map(x => x.trim()).filter(Boolean))].slice(0, 40);
+  if (names.length < 2) { status('Indiquez au moins deux personnes, une par ligne', false, 4000); return; }
+  status(`Recherche des ${names.length} personnes…`, true);
+  const notes = [];
+  const ids = [];
+  await Promise.all(names.map(async (name, i) => {
+    if (isPpnText(name)) { ids[i] = name.trim().toUpperCase(); return; }
+    try {
+      const its = personItems(await api.searchPersons(name, 5));
+      const exact = its.find(x => norm(x.title) === norm(name));
+      const it = exact || its[0];
+      if (!it) { notes.push(`« ${name} » introuvable sur theses.fr`); return; }
+      if (!exact) notes.push(`« ${name} » → ${it.title} (correspondance approchée)`);
+      else if (its.filter(x => norm(x.title) === norm(name)).length > 1) notes.push(`« ${name} » : plusieurs homonymes, le premier a été retenu`);
+      ids[i] = it.id;
+    } catch (err) { notes.push(`« ${name} » : ${err.message}`); }
+  }));
+  status('');
+  state.groupNotes = notes;
+  const list = ids.filter(Boolean);
+  if (list.length < 2) { els.summary.innerHTML = `<div class="kinbox"><h2>Pas assez de personnes trouvées</h2><ul>${notes.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`; return; }
+  const hash = 'groupe=' + list.map(encodeURIComponent).join(',');
+  if (location.hash.slice(1) === hash) route(); else location.hash = hash;
+});
+
+async function showGroup(ids) {
+  setMode('group', false);
+  const seq = ++state.seq;
+  state.graphKind = 'group';
+  state.selected = null;
+  closePanel();
+  if (state.list) toggleList(false);
+  els.svg.innerHTML = ''; els.toolbar.hidden = true; els.empty.hidden = true;
+  els.summary.innerHTML = `<div class="kinbox"><h2>Construction de ${ids.length} arbres…</h2><p>Chaque lignée est remontée aussi loin que possible.</p></div>`;
+  const notes = state.groupNotes || [];
+  state.groupNotes = null;
+  const graphs = [];
+  let done = 0;
+  const queue = [...ids];
+  const worker = async () => {
+    while (queue.length) {
+      const id = queue.shift();
+      try { graphs.push(await build(id, { up: Infinity, down: 0, wikidata: els.wd.checked })); }
+      catch (err) { notes.push(`${id} : ${err.message}`); }
+      done++;
+      if (seq === state.seq) status(`Arbres construits : ${done} / ${ids.length}`, true);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (seq !== state.seq) return;
+  status('');
+  if (!graphs.length) {
+    els.empty.hidden = false;
+    els.empty.innerHTML = `<div><h2>Impossible de construire les arbres</h2><p class="error">${esc(notes.join(' · '))}</p></div>`;
+    els.summary.innerHTML = '';
+    return;
+  }
+  // ordre de la liste d'origine
+  graphs.sort((a, b) => ids.indexOf(a.rootId) - ids.indexOf(b.rootId));
+  const res = mergeGroup(graphs);
+  state.graph = res.graph;
+  state.groupRes = res;
+  if (!els.grpIn.value.trim()) els.grpIn.value = res.members.map(m => res.graph.nodes.get(m)?.name).join('\n');
+  document.title = `Groupe de ${res.members.length} · Généalogie de thèse`;
+  render(true);
+  renderGroupSummary(notes);
+}
+
+function renderGroupSummary(notes = []) {
+  const { graph: g, members, relations, components } = state.groupRes;
+  const nm = id => g.nodes.get(id)?.name || id;
+  const who = id => `<button type="button" class="who" data-go="${esc(id)}">${esc(nm(id))}</button>`;
+  const linked = components.filter(c => c.length > 1), alone = components.filter(c => c.length === 1).flat();
+  const head = !linked.length ? `Aucun lien de thèse entre ces ${members.length} personnes`
+    : linked.length === 1 && !alone.length ? `Les ${members.length} personnes sont toutes reliées`
+    : `${linked.reduce((s, c) => s + c.length, 0)} personnes sur ${members.length} sont reliées`;
+  const sentence = r => {
+    const L = kinshipLabel(r.d1, r.d2);
+    const art = /^[aeiouâéè]/i.test(L.short) ? "l'" : 'le ';
+    const rel = L.direct === 'A' ? `${who(r.a)} est ${art}${esc(L.short)} de ${who(r.b)}`
+      : L.direct === 'B' ? `${who(r.b)} est ${art}${esc(L.short)} de ${who(r.a)}`
+      : `${who(r.a)} et ${who(r.b)} : ${esc(L.short)}`;
+    const cas = L.direct ? '' : ` — ancêtre commun : ${r.ancestors.slice(0, 2).map(who).join(' et ')}`;
+    return `<li>${rel}${cas}</li>`;
+  };
+  const shown = relations.slice(0, 12), more = relations.slice(12);
+  els.summary.innerHTML = `<div class="kinbox"><h2>${esc(head)}</h2>
+${linked.length ? linked.map((c, i) => `<p>${linked.length > 1 ? `Famille ${i + 1} : ` : 'Reliés : '}${c.map(who).join(', ')}</p>`).join('') : ''}
+${alone.length && linked.length ? `<p>Sans lien connu avec le reste du groupe : ${alone.map(who).join(', ')}</p>` : ''}
+${relations.length ? `<ul>${shown.map(sentence).join('')}</ul>${more.length ? `<details><summary>Voir les ${more.length} autres liens</summary><ul>${more.map(sentence).join('')}</ul></details>` : ''}` : ''}
+${notes.length ? `<p>${notes.map(esc).join(' · ')}</p>` : ''}
+</div>`;
+}
+els.summary.addEventListener('click', e => {
+  const b = e.target.closest('[data-go]');
+  if (!b || !state.graph?.nodes.has(b.dataset.go)) return;
+  select(b.dataset.go); centerOn(b.dataset.go);
+  els.canvas.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+});
+
 // ---------- routage par l'ancre de l'URL ----------
 function route() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get('p')) return showPerson(h.get('p'));
+  if (h.get('groupe')) return showGroup(h.get('groupe').split(',').filter(Boolean));
   if (h.get('cousins')) { const [a, b] = h.get('cousins').split(','); if (a && b) return showKin(a, b); }
   if (h.get('labo')) return showLab({ ppn: h.get('labo') });
   if (h.get('labon')) return showLab({ nom: h.get('labon') });
