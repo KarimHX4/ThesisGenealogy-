@@ -1,6 +1,6 @@
-import * as api from './api.js?v=7';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=7';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=7';
+import * as api from './api.js?v=8';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=8';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=8';
 
 {
 const $ = s => document.querySelector(s);
@@ -103,14 +103,14 @@ function render(fit = false) {
   const eSvg = edges.map(e => {
     const a = P.get(e.from), b = P.get(e.to);
     const y1 = a.y + H2, y2 = b.y - H2, my = (y1 + y2) / 2;
-    return `<path class="edge ${e.kind}" data-f="${esc(e.from)}" data-t="${esc(e.to)}" d="M${a.x},${y1} C${a.x},${my} ${b.x},${my} ${b.x},${y2}"/>`;
+    return `<path class="edge ${e.kind}${b.row ? ' back' : ''}" data-f="${esc(e.from)}" data-t="${esc(e.to)}" d="M${a.x},${y1} C${a.x},${my} ${b.x},${my} ${b.x},${y2}"/>`;
   }).join('');
 
   // étiquettes de génération, à gauche de chaque rangée
   const rows = new Map();
   for (const n of nodes) {
     const p = P.get(n.id), r = rows.get(n.gen);
-    rows.set(n.gen, { x: Math.min(r?.x ?? Infinity, p.x - W2), y: p.y });
+    rows.set(n.gen, { x: Math.min(r?.x ?? Infinity, p.x - W2), y: Math.min(r?.y ?? Infinity, p.y) });
   }
   const labels = [...rows].map(([gen, r]) => {
     const t = genLabel(gen);
@@ -194,7 +194,13 @@ function smartFit() {
   const W = els.svg.clientWidth, H = els.svg.clientHeight;
   const b = bounds(state.pos);
   const cx = target ? target.x : (b.x0 + b.x1) / 2;
-  const cy = target ? target.y - H * 0.18 / min : b.y0 + H / 2 / min - 40;
+  // la personne de départ est placée là où il reste de la place pour sa lignée
+  let cy = b.y0 + H / 2 / min - 40;
+  if (target) {
+    const above = target.y - b.y0, below = b.y1 - target.y;
+    const frac = above < 10 ? -0.32 : below < 10 ? 0.32 : 0.18 * Math.sign(above - below || 1);
+    cy = target.y - H * frac / min;
+  }
   setNow({ k: min, x: W / 2 - min * cx, y: H / 2 - min * cy });
 }
 function fitTransform() {

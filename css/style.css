@@ -88,6 +88,7 @@ main { max-width: 1400px; margin: 0 auto; padding: 18px max(2vw, 10px) 40px; dis
 .edge { fill: none; stroke: light-dark(#8fa197, #4f6359); stroke-width: 1.6; }
 .edge.wikidata { stroke-dasharray: 6 5; }
 .edge.probable { stroke-dasharray: 2 5; stroke: var(--accent); }
+.edge.back { opacity: .35; }
 .edge.hl { stroke: var(--accent); stroke-width: 2.6; }
 .node { cursor: pointer; }
 .node rect { fill: var(--card); stroke: var(--line); stroke-width: 1.2; filter: drop-shadow(0 2px 4px rgb(19 33 27 / .10)); }
