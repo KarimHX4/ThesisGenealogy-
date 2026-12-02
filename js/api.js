@@ -109,6 +109,7 @@ export function completePersons(q) {
 export function getPerson(id) {
   return memo('p:' + id, async () => {
     let p = null;
+    if (id.startsWith('these:')) return personFromThesis(id);
     if (/^\d{8}[\dX]$/i.test(id)) p = await personFromTheses(id);
     if (!p) {
       try {
@@ -117,6 +118,26 @@ export function getPerson(id) {
     }
     return p;
   });
+}
+
+// Doctorants sans identifiant IdRef (le plus souvent : thèse en cours).
+// theses.fr n'a pas de fiche personne pour eux ; on les identifie par leur sujet de thèse
+// (identifiant « these:<id de la thèse> ») et on reconstruit la fiche à partir de la thèse.
+async function personFromThesis(id) {
+  const tid = id.slice(6);
+  const t = await limitTheses(() => getJSON(`${THESES_API}/theses/these/${encodeURIComponent(tid)}`));
+  if (!t) return null;
+  const a = (t.auteurs || [])[0] || {};
+  return {
+    id, nom: a.nom || '', prenom: a.prenom || '', has_idref: false,
+    theses: { 'auteur': [{ ...t, id: tid }], 'directeur de thèse': [] },
+  };
+}
+
+// Identifiant d'affichage d'une personne de la recherche theses.fr.
+export function personId(p) {
+  if (!p.has_idref && p.theses?.length === 1) return 'these:' + p.theses[0];
+  return p.id;
 }
 
 async function personFromTheses(ppn) {

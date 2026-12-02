@@ -1,6 +1,6 @@
-import * as api from './api.js?v=20';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=20';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=20';
+import * as api from './api.js?v=21';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=21';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=21';
 
 {
 const $ = s => document.querySelector(s);
@@ -32,7 +32,7 @@ const state = {
 
 const EXAMPLES = {
   person: ['Cédric Villani', 'Laure Saint-Raymond', 'Emmanuelle Charpentier'],
-  lab: ['LESIA', "Laboratoire de mathématiques d'Orsay", 'Institut Pasteur'],
+  lab: ['Observatoire de Paris', 'Laboratoire Temps Espace', "Laboratoire de mathématiques d'Orsay"],
   etab: ['Observatoire de Paris', 'Université Grenoble Alpes', 'École polytechnique'],
   kin: ['Cédric Villani|Laure Saint-Raymond', 'Robin Sultana|Eric Gendron'],
   group: ['Cédric Villani|Laure Saint-Raymond|François Golse|Robin Sultana|Eric Gendron'],
@@ -433,7 +433,7 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   if (acts.length) html += `<div class="actions">${acts.join('')}</div>`;
 
   const links = [];
-  if (n.source === 'theses') links.push(`<a href="https://theses.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">Fiche theses.fr</a>`);
+  if (n.source === 'theses' && !n.id.startsWith('these:')) links.push(`<a href="https://theses.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">Fiche theses.fr</a>`);
   if (t?.id) links.push(`<a href="https://theses.fr/${encodeURIComponent(t.id)}" target="_blank" rel="noopener">La thèse</a>`);
   if (n.hasIdref) links.push(`<a href="https://www.idref.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">IdRef</a>`);
   if (n.wikidata) links.push(`<a href="https://www.wikidata.org/wiki/${encodeURIComponent(n.wikidata)}" target="_blank" rel="noopener">Wikidata</a>`);
@@ -621,6 +621,7 @@ async function showPerson(id) {
 // ---------- laboratoire ----------
 async function showLab(lab) {
   lab.kind = lab.kind || 'lab';
+  state.curLimit = 0; state.labLimit = 0;
   setMode(lab.kind, false);
   const seq = ++state.seq;
   els.viewPerson.hidden = true;
@@ -696,6 +697,21 @@ function renderLab(filter = '') {
 <summary><b>${esc(r.name)}</b><span>${descCount.get(r.id)} descendant${descCount.get(r.id) > 1 ? 's' : ''} ${O.in}</span></summary>
 <div class="tree"><button type="button" data-p="${esc(r.id)}" class="plink">Voir l'arbre complet de ${esc(r.name)}</button>${treeHtml(r.id, new Set([r.id]))}</div></details>`).join('');
 
+  // doctorants actuels (thèses en préparation)
+  const current = theses.filter(t => /cours/i.test(t.status || ''))
+    .map(t => ({ t, y: api.yearOf(t.datePremiereInscriptionDoctorat), d: t.datePremiereInscriptionDoctorat || '' }))
+    .sort((a, b) => (b.y || 0) - (a.y || 0));
+  const curLimit = state.curLimit || 30;
+  const curRow = ({ t, y }) => {
+    const a = (t.auteurs || [])[0] || {};
+    const pid = a.ppn || 'these:' + t.id;
+    const dirs = (t.directeurs || []).map(d => api.fullName(d)).join(', ');
+    return `<li><button type="button" data-p="${esc(pid)}">${esc(api.fullName(a) || 'Doctorant·e')}</button> <small>${y ? `inscrit·e en ${y}` : ''}${dirs ? ` · dir. ${esc(dirs)}` : ''}</small></li>`;
+  };
+  const currentHtml = current.length ? `<div class="lignees"><h3>Doctorants actuels (${current.length})</h3>
+<ul class="tree" style="padding-left:6px">${current.slice(0, curLimit).map(curRow).join('')}</ul>
+${current.length > curLimit ? `<button type="button" class="btn" id="cur-more">Afficher les ${current.length - curLimit} autres</button>` : ''}</div>` : '';
+
   const links = [lab.ppn && `<a href="https://theses.fr/${encodeURIComponent(lab.ppn)}" target="_blank" rel="noopener">Page theses.fr</a>`,
     lab.ppn && `<a href="https://www.idref.fr/${encodeURIComponent(lab.ppn)}" target="_blank" rel="noopener">IdRef</a>`].filter(Boolean).join(' · ');
 
@@ -708,6 +724,7 @@ function renderLab(filter = '') {
 ${years.length ? `<div class="fig"><b>${y0}–${y1}</b><span>période des soutenances</span></div>` : ''}
 </div>
 ${hist}
+${currentHtml}
 <div class="lignees"><h3>Lignées ${O.of}</h3>
 <div class="tools"><label class="sr-only" for="lab-filter">Filtrer par nom</label><input id="lab-filter" type="search" placeholder="Filtrer par nom" value="${esc(filter)}"><button type="button" class="btn" id="lab-graph">Voir le graphe ${O.of}</button></div>
 ${lignees || '<p class="sub">Aucune lignée ne correspond.</p>'}
@@ -719,6 +736,7 @@ ${shown.length > limit ? `<button type="button" class="btn" id="lab-more">Affich
 els.lab.addEventListener('click', e => {
   const p = e.target.closest('[data-p]');
   if (p) { location.hash = 'p=' + encodeURIComponent(p.dataset.p); return; }
+  if (e.target.closest('#cur-more')) { state.curLimit = 100000; renderLab($('#lab-filter').value); return; }
   if (e.target.closest('#lab-more')) { state.labLimit = (state.labLimit || 40) + 60; renderLab($('#lab-filter').value); return; }
   if (e.target.closest('#lab-graph')) {
     state.graph = state.labData.graph;
@@ -779,8 +797,8 @@ function personItems(res) {
     return {
       title: api.fullName(p),
       meta: [roles, (p.disciplines || [])[0], (p.etablissements || [])[0]].filter(Boolean).join(' · '),
-      hash: 'p=' + encodeURIComponent(p.id),
-      id: p.id, nom: p.nom, prenom: p.prenom,
+      hash: 'p=' + encodeURIComponent(api.personId(p)),
+      id: api.personId(p), nom: p.nom, prenom: p.prenom,
     };
   });
 }

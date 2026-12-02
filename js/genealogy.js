@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=20';
+import * as api from './api.js?v=21';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -8,18 +8,20 @@ const ROLE_DIR = 'directeur de thèse';
 export function thesisInfo(t) {
   if (!t) return null;
   const date = t.date_soutenance || t.dateSoutenance || t.date_inscription || t.datePremiereInscriptionDoctorat;
+  const tid = t.id || t.nnt || t.numSujet;
   return {
-    id: t.id || t.nnt,
+    id: tid,
     titre: t.titre || t.titrePrincipal || '',
     date,
     year: api.yearOf(date),
     discipline: t.discipline || '',
-    etab: t.etablissement_soutenance?.nom || t.etabSoutenanceN || '',
+    etab: t.etablissement_soutenance?.nom || t.etabSoutenanceN || t.etabSoutenance?.nom || '',
     status: t.status || '',
     enCours: /cours/i.test(t.status || ''),
     directeurs: (t.directeurs || []).map(d => ({ id: d.id || d.ppn, nom: d.nom, prenom: d.prenom })),
-    auteurs: (t.auteurs || []).map(d => ({ id: d.id || d.ppn, nom: d.nom, prenom: d.prenom })),
-    partenaires: t.partenairesDeRecherche || [],
+    // doctorants sans IdRef (thèses en cours) : identifiés par leur thèse
+    auteurs: (t.auteurs || []).map((d, i) => ({ id: d.id || d.ppn || (tid ? `these:${tid}${i ? '~' + i : ''}` : null), nom: d.nom, prenom: d.prenom })),
+    partenaires: t.partenairesDeRecherche || t.partenairesRecherche || [],
   };
 }
 
@@ -289,7 +291,7 @@ export async function addDescendants(g, id, depth = Infinity, report) {
     const byDir = new Map(frontier.map(f => [f, []]));
     const ppns = frontier.filter(isPpn);
     // personnes sans identifiant IdRef : ancien service « personne » en secours
-    for (const f of frontier.filter(x => !isPpn(x))) {
+    for (const f of frontier.filter(x => !isPpn(x) && !x.startsWith('these:'))) {
       try { const n = await loadPerson(g, f); if (n?.directed) byDir.set(f, n.directed); } catch { /* ignoré */ }
     }
     for (let i = 0; i < ppns.length; i += 40) {
@@ -312,7 +314,7 @@ export async function addDescendants(g, id, depth = Infinity, report) {
     for (const [pid, theses] of byDir) {
       const n = g.nodes.get(pid);
       if (!n) continue;
-      if (isPpn(pid)) { n.nbDoctorants = theses.length; n.directed = theses; }
+      if (isPpn(pid) || pid.startsWith('these:')) { n.nbDoctorants = theses.length; n.directed = theses; }
       n.expanded = true;
       for (const t of theses) {
         for (const a of t.auteurs) {
