@@ -75,11 +75,22 @@ export function fullName(p) {
 }
 
 // ---------- theses.fr : personnes ----------
-export function searchPersons(q, nombre = 8) {
+// `prefix` : le dernier mot est traité comme un début de nom (« Vill » → Villani).
+export function searchPersons(q, nombre = 8, prefix = false) {
   const terms = luceneTerms(q);
   if (!terms.length) return Promise.resolve({ totalHits: 0, personnes: [] });
+  if (prefix) terms[terms.length - 1] += '*';
   const url = `${THESES_API}/personnes/recherche/?q=${encodeURIComponent(terms.join(' '))}&debut=0&nombre=${nombre}&tri=pertinence`;
   return getJSON(url).then(r => r || { totalHits: 0, personnes: [] });
+}
+
+// Autocomplétion native de theses.fr (préfixe sur nom et prénom).
+export function completePersons(q) {
+  const t = q.trim();
+  if (t.length < 2) return Promise.resolve([]);
+  return getJSON(`${THESES_API}/personnes/completion?q=${encodeURIComponent(t)}`)
+    .then(r => (r?.personnes || []).filter(x => x.id && x.suggestion))
+    .catch(() => []);
 }
 
 export function getPerson(id) {

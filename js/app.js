@@ -664,9 +664,20 @@ function personItems(res) {
 async function suggestPersons(q, auto = false) {
   const my = ++sugSeq;
   try {
-    const res = await api.searchPersons(q, 8);
+    // recherche détaillée (début de nom accepté) + autocomplétion theses.fr, fusionnées
+    const [res, comp] = await Promise.all([
+      api.searchPersons(q, 8, !auto).catch(err => (auto ? Promise.reject(err) : { totalHits: 0, personnes: [] })),
+      auto ? [] : api.completePersons(q),
+    ]);
     if (my !== sugSeq) return;
     const items = personItems(res);
+    const seen = new Set(items.map(it => it.hash));
+    for (const c of comp) {
+      const hash = 'p=' + encodeURIComponent(c.id);
+      if (seen.has(hash) || items.length >= 10) continue;
+      seen.add(hash);
+      items.push({ title: c.suggestion, meta: 'Suggestion theses.fr', hash });
+    }
     if (auto) {
       const exact = items.find(it => norm(it.title) === norm(q));
       if (exact) { sugItems = [exact]; return choose(0); }
@@ -691,8 +702,8 @@ async function suggestLabs(q) {
 els.q.addEventListener('input', () => {
   clearTimeout(sugTimer);
   const q = els.q.value.trim();
-  if (q.length < 2) { hideSuggest(); return; }
-  sugTimer = setTimeout(() => state.mode === 'person' ? suggestPersons(q) : (q.length >= 3 && suggestLabs(q)), state.mode === 'person' ? 260 : 650);
+  if (q.length < 3) { hideSuggest(); return; }
+  sugTimer = setTimeout(() => state.mode === 'person' ? suggestPersons(q) : suggestLabs(q), state.mode === 'person' ? 250 : 650);
 });
 els.q.addEventListener('keydown', e => {
   if (e.key === 'ArrowDown') { e.preventDefault(); moveSug(1); }
