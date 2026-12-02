@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Literata:ital,opsz,wght@0,7..72,500;0,7..72,600;0,7..72,700;1,7..72,500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=6">
+<link rel="stylesheet" href="css/style.css?v=7">
 </head>
 <body>
 <header class="top">
@@ -39,22 +39,31 @@
     </form>
 
     <div class="opts" id="opts">
-      <label>Ancêtres
-        <select id="up">
-          <option value="3">3 générations</option>
-          <option value="6" selected>6 générations</option>
-          <option value="10">10 générations</option>
-          <option value="20">20 générations</option>
-        </select>
-      </label>
-      <label>Doctorants
-        <select id="down">
-          <option value="0">aucun</option>
-          <option value="1" selected>1 génération</option>
-          <option value="2">2 générations</option>
-        </select>
-      </label>
       <label><input type="checkbox" id="wd" checked> Compléter avec Wikidata (thèses avant 1985, à l'étranger)</label>
+      <details class="limit" id="limit">
+        <summary>Limiter le nombre de générations</summary>
+        <div class="limit-body">
+          <label>Ancêtres
+            <select id="up">
+              <option value="all" selected>Tous</option>
+              <option value="1">1 génération</option>
+              <option value="2">2 générations</option>
+              <option value="3">3 générations</option>
+              <option value="5">5 générations</option>
+              <option value="10">10 générations</option>
+            </select>
+          </label>
+          <label>Doctorants
+            <select id="down">
+              <option value="all" selected>Tous</option>
+              <option value="0">Aucun</option>
+              <option value="1">1 génération</option>
+              <option value="2">2 générations</option>
+              <option value="3">3 générations</option>
+            </select>
+          </label>
+        </div>
+      </details>
     </div>
 
     <div class="examples" id="examples"></div>
@@ -125,6 +134,6 @@
   </div>
 </footer>
 
-<script type="module" src="js/app.js?v=6"></script>
+<script type="module" src="js/app.js?v=7"></script>
 </body>
 </html>

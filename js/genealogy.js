@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=6';
+import * as api from './api.js?v=7';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -100,7 +100,7 @@ export async function loadPerson(g, id) {
  * opts : up (générations d'ancêtres), down (générations de doctorants), wikidata (bool),
  *        onProgress(message, graph) appelé régulièrement pour un rendu progressif.
  */
-export async function build(rootId, { up = 6, down = 1, wikidata = true, onProgress } = {}) {
+export async function build(rootId, { up = Infinity, down = Infinity, wikidata = true, onProgress } = {}) {
   const g = new Graph();
   const root = await loadPerson(g, rootId);
   if (!root) throw new api.ApiError('Personne introuvable sur theses.fr.', 'notfound');
@@ -198,26 +198,57 @@ async function extendWithWikidata(g, id, up) {
   }
 }
 
-// Ajoute les doctorants de `id` sur `depth` générations.
-export async function addDescendants(g, id, depth = 1, report) {
+// Ajoute les doctorants de `id` sur `depth` générations (Infinity = toute la descendance).
+// Une génération entière est chargée en quelques requêtes groupées
+// (« thèses dirigées par A OU B OU C… ») plutôt qu'une requête par personne.
+export const MAX_DESCENDANTS = 2500;
+const isPpn = id => /^\d{8}[\dX]$/i.test(id);
+
+export async function addDescendants(g, id, depth = Infinity, report) {
   let frontier = [id];
+  let added = 0;
   for (let d = 1; d <= depth && frontier.length; d++) {
     const next = [];
-    await Promise.all(frontier.map(async pid => {
-      let n = g.nodes.get(pid);
-      if (!n.loaded || !n.directed) { try { n = await loadPerson(g, pid) || n; } catch { return; } }
-      for (const t of n.directed || []) {
+    const byDir = new Map(frontier.map(f => [f, []]));
+    const ppns = frontier.filter(isPpn);
+    // personnes sans identifiant IdRef : ancien service « personne » en secours
+    for (const f of frontier.filter(x => !isPpn(x))) {
+      try { const n = await loadPerson(g, f); if (n?.directed) byDir.set(f, n.directed); } catch { /* ignoré */ }
+    }
+    for (let i = 0; i < ppns.length; i += 40) {
+      const chunk = ppns.slice(i, i + 40);
+      const set = new Set(chunk);
+      const q = `directeursPpn:(${chunk.join(' OR ')})`;
+      let debut = 0, total = Infinity;
+      while (debut < total) {
+        const r = await api.searchTheses(q, { debut, nombre: 500, tri: 'dateAsc' });
+        total = Math.min(r.totalHits || 0, 10000);
+        const list = r.theses || [];
+        for (const raw of list) {
+          const t = thesisInfo(raw);
+          for (const dir of t.directeurs) if (set.has(dir.id)) byDir.get(dir.id).push(t);
+        }
+        if (!list.length) break;
+        debut += list.length;
+      }
+    }
+    for (const [pid, theses] of byDir) {
+      const n = g.nodes.get(pid);
+      if (!n) continue;
+      if (isPpn(pid)) { n.nbDoctorants = theses.length; n.directed = theses; }
+      n.expanded = true;
+      for (const t of theses) {
         for (const a of t.auteurs) {
           if (!a.id) continue;
           const fresh = !g.nodes.has(a.id);
+          if (fresh && added >= MAX_DESCENDANTS) { g.truncated = true; continue; }
           g.upsert(a.id, nodeFromRef(a, { thesis: t, theses: [t] }));
-          if (fresh) { g.setGen(a.id, n.gen + 1); next.push(a.id); }
+          if (fresh) { g.setGen(a.id, n.gen + 1); next.push(a.id); added++; }
           g.link(pid, a.id, 'theses');
         }
       }
-      n.expanded = true;
-    }));
-    report?.(`Doctorants : ${g.nodes.size} personnes`);
+    }
+    report?.(`Descendance : génération ${d}, ${g.nodes.size} personnes`);
     frontier = next;
   }
   return g;

@@ -1,6 +1,6 @@
-import * as api from './api.js?v=6';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=6';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=6';
+import * as api from './api.js?v=7';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=7';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=7';
 
 {
 const $ = s => document.querySelector(s);
@@ -490,11 +490,13 @@ function summarizePerson() {
     const when = oldest.born ? `né·e en ${oldest.born}` : oldest.thesis?.year ? `thèse en ${oldest.thesis.year}` : '';
     parts.push(`ancêtre le plus lointain : ${oldest.name}${when ? ' (' + when + ')' : ''}`);
   }
+  if (g.truncated) parts.push(`descendance limitée aux ${nbDesc} premières personnes`);
   els.summary.innerHTML = `<h2>Lignée de ${esc(root.name)}</h2><p>${esc(parts.join(' · '))}</p>`;
   document.title = `${root.name} · Généalogie de thèse`;
 }
 
 // ---------- chargement d'un arbre ----------
+const genValue = sel => (sel.value === 'all' ? Infinity : +sel.value);
 async function showPerson(id) {
   setMode('person', false);
   const seq = ++state.seq;
@@ -509,7 +511,7 @@ async function showPerson(id) {
   let lastFit = 0;
   try {
     const g = await build(id, {
-      up: +els.up.value, down: +els.down.value, wikidata: els.wd.checked,
+      up: genValue(els.up), down: genValue(els.down), wikidata: els.wd.checked,
       onProgress: (msg, g) => {
         if (seq !== state.seq) return;
         state.graph = g;
