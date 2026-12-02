@@ -45,8 +45,8 @@ button, input, select { font: inherit; color: inherit; }
 .brand svg { flex: none; width: 52px; height: 52px; }
 h1 { font: 700 clamp(28px, 4.4vw, 44px)/1.05 var(--serif); margin: 0; text-wrap: balance; letter-spacing: -.01em; }
 .brand p { margin: 6px 0 0; color: #b9cdc2; max-width: 62ch; }
-.tabs { display: inline-flex; margin: 22px 0 12px; background: rgb(255 255 255 / .08); border-radius: 999px; padding: 4px; }
-.tabs button { border: 0; background: none; color: #cfe0d6; padding: 9px 18px; min-height: 40px; border-radius: 999px; cursor: pointer; font-weight: 600; }
+.tabs { display: inline-flex; max-width: 100%; overflow-x: auto; margin: 22px 0 12px; background: rgb(255 255 255 / .08); border-radius: 999px; padding: 4px; }
+.tabs button { flex: none; border: 0; background: none; color: #cfe0d6; padding: 9px 18px; min-height: 40px; border-radius: 999px; cursor: pointer; font-weight: 600; }
 .tabs button[aria-selected="true"] { background: var(--band-ink); color: var(--band); }
 .search { position: relative; max-width: 760px; }
 .field { display: flex; align-items: center; background: #fff; color: #13211b; border-radius: 14px; padding: 6px 6px 6px 14px; box-shadow: 0 8px 30px rgb(0 0 0 / .25); }
@@ -202,5 +202,7 @@ footer p { margin: 0; max-width: 90ch; }
   .field button { padding: 0 12px; }
   .field input { padding: 10px 6px; }
   .opts { font-size: 14px; }
-  .tabs button { padding: 8px 14px; }
+  .tabs button { padding: 8px 12px; }
+  .tabs .par { display: none; }
+  .tabs button::first-letter { text-transform: uppercase; }
 }

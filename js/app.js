@@ -1,6 +1,6 @@
-import * as api from './api.js?v=8';
-import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=8';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=8';
+import * as api from './api.js?v=9';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js?v=9';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=9';
 
 {
 const $ = s => document.querySelector(s);
@@ -12,11 +12,11 @@ const els = {
   opts: $('#opts'), examples: $('#examples'), summary: $('#summary'), stage: $('#stage'), canvas: $('#canvas'),
   svg: $('#svg'), empty: $('#empty'), toolbar: $('#toolbar'), status: $('#status'), panel: $('#panel'),
   listview: $('#listview'), viewPerson: $('#view-person'), viewLab: $('#view-lab'), lab: $('#lab'),
-  tabP: $('#tab-person'), tabL: $('#tab-lab'),
+  tabP: $('#tab-person'), tabL: $('#tab-lab'), tabE: $('#tab-etab'),
 };
 
 const state = {
-  mode: 'person',      // 'person' | 'lab'
+  mode: 'person',      // 'person' | 'lab' | 'etab'
   graph: null,
   graphKind: 'person', // 'person' | 'lab'
   selected: null,
@@ -31,7 +31,17 @@ const state = {
 const EXAMPLES = {
   person: ['Cédric Villani', 'Laure Saint-Raymond', 'Emmanuelle Charpentier'],
   lab: ['LESIA', "Laboratoire de mathématiques d'Orsay", 'Institut Pasteur'],
+  etab: ['Observatoire de Paris', 'Université Grenoble Alpes', 'École polytechnique'],
 };
+
+// Libellés selon le type d'organisme
+const ORG = {
+  lab: { one: 'laboratoire', of: 'du laboratoire', in: 'dans le laboratoire', ph: 'Nom ou sigle du laboratoire',
+    hp: 'labo', hn: 'labon', intro: "Cherchez un laboratoire par son nom ou son sigle : la page rassemble les thèses qui y ont été préparées et regroupe docteurs et doctorants par lignée de direction.", title: "Toutes les lignées d'un laboratoire" },
+  etab: { one: 'établissement', of: "de l'établissement", in: "dans l'établissement", ph: "Université, école, observatoire…",
+    hp: 'etab', hn: 'etabn', intro: "Cherchez une université, une école ou un grand établissement : la page rassemble les thèses qui y ont été soutenues et regroupe docteurs et doctorants par lignée de direction.", title: "Toutes les lignées d'un établissement" },
+};
+const isOrg = () => state.mode !== 'person';
 
 // ---------- couleurs d'épitoge ----------
 function discKey(d) {
@@ -185,23 +195,26 @@ function panBy(dx, dy) {
   applyT();
 }
 
-// Vue initiale : tout l'arbre s'il reste lisible, sinon zoom lisible centré sur la personne.
+// Vue initiale : la personne de départ au centre, à un zoom lisible.
 function smartFit() {
   const T = fitTransform();
-  const min = 0.62;
-  if (T.k >= min) return setNow(T);
   const target = state.graph?.rootId && state.pos.get(state.graph.rootId);
   const W = els.svg.clientWidth, H = els.svg.clientHeight;
   const b = bounds(state.pos);
-  const cx = target ? target.x : (b.x0 + b.x1) / 2;
-  // la personne de départ est placée là où il reste de la place pour sa lignée
-  let cy = b.y0 + H / 2 / min - 40;
-  if (target) {
-    const above = target.y - b.y0, below = b.y1 - target.y;
-    const frac = above < 10 ? -0.32 : below < 10 ? 0.32 : 0.18 * Math.sign(above - below || 1);
-    cy = target.y - H * frac / min;
+  if (!target) {
+    const min = 0.62;
+    if (T.k >= min) return setNow(T);
+    const cx = (b.x0 + b.x1) / 2, cy = b.y0 + H / 2 / min - 40;
+    return setNow({ k: min, x: W / 2 - min * cx, y: H / 2 - min * cy });
   }
-  setNow({ k: min, x: W / 2 - min * cx, y: H / 2 - min * cy });
+  const k = Math.min(1, Math.max(0.62, T.k));
+  let sy; // position verticale de la personne à l'écran
+  if ((b.y1 - b.y0 + 60) * k <= H) sy = H / 2 + k * (target.y - (b.y0 + b.y1) / 2); // tout tient : arbre centré
+  else {
+    const above = target.y - b.y0, below = b.y1 - target.y;
+    sy = H * (above < 10 ? 0.18 : below < 10 ? 0.82 : 0.5);
+  }
+  setNow({ k, x: W / 2 - k * target.x, y: sy - k * target.y });
 }
 function fitTransform() {
   const b = bounds(state.pos);
@@ -489,7 +502,7 @@ function summarizePerson() {
   const oldest = nodes.filter(n => n.gen === minGen).sort((a, b) => (a.born || a.thesis?.year || 9999) - (b.born || b.thesis?.year || 9999))[0];
   const nbAnc = nodes.filter(n => n.gen < 0).length, nbDesc = nodes.filter(n => n.gen > 0).length;
   const parts = [];
-  if (minGen < 0) parts.push(`${-minGen} génération${minGen < -1 ? 's' : ''} d'ancêtres (${nbAnc} personnes)`);
+  if (minGen < 0) parts.push(`${-minGen} génération${minGen < -1 ? 's' : ''} d'ancêtres (${nbAnc} personne${nbAnc > 1 ? 's' : ''})`);
   else parts.push('aucun directeur de thèse trouvé');
   if (nbDesc) parts.push(`${nbDesc} descendant${nbDesc > 1 ? 's' : ''}`);
   if (oldest && minGen < -1) {
@@ -546,11 +559,12 @@ async function showPerson(id) {
 
 // ---------- laboratoire ----------
 async function showLab(lab) {
-  setMode('lab', false);
+  lab.kind = lab.kind || 'lab';
+  setMode(lab.kind, false);
   const seq = ++state.seq;
   els.viewPerson.hidden = true;
   els.summary.innerHTML = '';
-  els.lab.innerHTML = `<p class="status" style="position:static;display:inline-flex"><span class="spin"></span><span id="lab-prog">Chargement des thèses du laboratoire…</span></p>`;
+  els.lab.innerHTML = `<p class="status" style="position:static;display:inline-flex"><span class="spin"></span><span id="lab-prog">Chargement des thèses ${ORG[lab.kind].of}…</span></p>`;
   try {
     const { theses, totalHits } = await api.labTheses(lab, (n, total) => {
       const el = $('#lab-prog');
@@ -558,7 +572,7 @@ async function showLab(lab) {
     });
     if (seq !== state.seq) return;
     if (!lab.nom) {
-      for (const t of theses) for (const p of t.partenairesDeRecherche || []) if (p.ppn === lab.ppn) lab.nom = p.nom;
+      for (const t of theses) for (const p of api.ORG_FIELDS[lab.kind].list(t)) if (p.ppn === lab.ppn) lab.nom = p.nom;
     }
     state.labData = { lab, theses, totalHits, graph: labGraph(theses) };
     renderLab();
@@ -570,12 +584,13 @@ async function showLab(lab) {
 
 function renderLab(filter = '') {
   const { lab, theses, totalHits, graph: g } = state.labData;
+  const O = ORG[lab.kind || 'lab'];
   const infos = theses.map(t => ({ year: api.yearOf(t.dateSoutenance || t.datePremiereInscriptionDoctorat), enCours: /cours/i.test(t.status || '') }));
   const sout = infos.filter(i => !i.enCours), enc = infos.length - sout.length;
   const years = sout.map(i => i.year).filter(Boolean);
   const y0 = Math.min(...years), y1 = Math.max(...years);
   const dirs = [...g.nodes.values()].filter(n => g.studentsOf(n.id).length).length;
-  document.title = `${lab.nom || 'Laboratoire'} · Généalogie de thèse`;
+  document.title = `${lab.nom || O.one} · Généalogie de thèse`;
 
   let hist = '';
   if (years.length) {
@@ -617,13 +632,13 @@ function renderLab(filter = '') {
   };
   const limit = state.labLimit || 40;
   const lignees = shown.slice(0, limit).map((r, i) => `<details class="lignee"${i < 3 && !f ? ' open' : ''}${f ? ' open' : ''}>
-<summary><b>${esc(r.name)}</b><span>${descCount.get(r.id)} descendant${descCount.get(r.id) > 1 ? 's' : ''} dans le laboratoire</span></summary>
+<summary><b>${esc(r.name)}</b><span>${descCount.get(r.id)} descendant${descCount.get(r.id) > 1 ? 's' : ''} ${O.in}</span></summary>
 <div class="tree"><button type="button" data-p="${esc(r.id)}" class="plink">Voir l'arbre complet de ${esc(r.name)}</button>${treeHtml(r.id, new Set([r.id]))}</div></details>`).join('');
 
   const links = [lab.ppn && `<a href="https://theses.fr/${encodeURIComponent(lab.ppn)}" target="_blank" rel="noopener">Page theses.fr</a>`,
     lab.ppn && `<a href="https://www.idref.fr/${encodeURIComponent(lab.ppn)}" target="_blank" rel="noopener">IdRef</a>`].filter(Boolean).join(' · ');
 
-  els.lab.innerHTML = `<div class="labhead"><h2>${esc(lab.nom || 'Laboratoire')}</h2><div class="links">${links}</div></div>
+  els.lab.innerHTML = `<div class="labhead"><h2>${esc(lab.nom || O.one)}</h2><div class="links">${links}</div></div>
 <div class="figs">
 <div class="fig"><b>${totalHits}</b><span>thèses liées${theses.length < totalHits ? ` (${theses.length} analysées)` : ''}</span></div>
 <div class="fig"><b>${sout.length}</b><span>soutenues</span></div>
@@ -632,8 +647,8 @@ function renderLab(filter = '') {
 ${years.length ? `<div class="fig"><b>${y0}–${y1}</b><span>période des soutenances</span></div>` : ''}
 </div>
 ${hist}
-<div class="lignees"><h3>Lignées du laboratoire</h3>
-<div class="tools"><label class="sr-only" for="lab-filter">Filtrer par nom</label><input id="lab-filter" type="search" placeholder="Filtrer par nom" value="${esc(filter)}"><button type="button" class="btn" id="lab-graph">Voir le graphe du laboratoire</button></div>
+<div class="lignees"><h3>Lignées ${O.of}</h3>
+<div class="tools"><label class="sr-only" for="lab-filter">Filtrer par nom</label><input id="lab-filter" type="search" placeholder="Filtrer par nom" value="${esc(filter)}"><button type="button" class="btn" id="lab-graph">Voir le graphe ${O.of}</button></div>
 ${lignees || '<p class="sub">Aucune lignée ne correspond.</p>'}
 ${shown.length > limit ? `<button type="button" class="btn" id="lab-more">Afficher les ${shown.length - limit} autres lignées</button>` : ''}
 </div>`;
@@ -733,15 +748,16 @@ async function suggestPersons(q, auto = false) {
 }
 async function suggestLabs(q) {
   const my = ++sugSeq;
-  showSuggest([], 'Recherche des laboratoires…');
+  const kind = state.mode, O = ORG[kind];
+  showSuggest([], kind === 'etab' ? 'Recherche des établissements…' : 'Recherche des laboratoires…');
   try {
-    const labs = await api.searchLabs(q);
+    const labs = await api.searchLabs(q, kind);
     if (my !== sugSeq) return;
     showSuggest(labs.map(l => ({
       title: l.nom,
       meta: [l.idref && !l.sample ? `${l.count} thèses` : `présent dans ${l.count} thèse${l.count > 1 ? 's' : ''} de l'échantillon`, l.ppn ? `IdRef ${l.ppn}` : ''].filter(Boolean).join(' · '),
-      hash: l.ppn ? 'labo=' + encodeURIComponent(l.ppn) : 'labon=' + encodeURIComponent(l.nom),
-    })), labs.length ? '' : 'Aucun laboratoire trouvé. Essayez le sigle ou un mot de l\'intitulé.');
+      hash: l.ppn ? O.hp + '=' + encodeURIComponent(l.ppn) : O.hn + '=' + encodeURIComponent(l.nom),
+    })), labs.length ? '' : `Aucun ${O.one} trouvé. Essayez le sigle ou un mot de l'intitulé.`);
   } catch (err) { if (my === sugSeq) showSuggest([], err.message); }
 }
 
@@ -784,22 +800,28 @@ function setMode(mode, resetView = true) {
   state.mode = mode;
   els.tabP.setAttribute('aria-selected', String(mode === 'person'));
   els.tabL.setAttribute('aria-selected', String(mode === 'lab'));
+  els.tabE.setAttribute('aria-selected', String(mode === 'etab'));
   els.viewPerson.hidden = mode !== 'person';
-  els.viewLab.hidden = mode !== 'lab';
+  els.viewLab.hidden = mode === 'person';
   els.opts.style.display = mode === 'person' ? '' : 'none';
-  els.q.placeholder = mode === 'person' ? 'Prénom et nom' : 'Nom ou sigle du laboratoire';
-  $('#q-label').textContent = mode === 'person' ? "Nom d'un docteur ou d'une doctorante" : 'Nom ou sigle du laboratoire';
+  const ph = mode === 'person' ? 'Prénom et nom' : ORG[mode].ph;
+  els.q.placeholder = ph;
+  $('#q-label').textContent = mode === 'person' ? "Nom d'un docteur ou d'une doctorante" : ph;
   els.examples.innerHTML = 'Essayer : ' + EXAMPLES[mode].map(x => `<button type="button" class="chip" data-q="${esc(x)}">${esc(x)}</button>`).join('');
   if (resetView) {
     hideSuggest();
     els.q.value = '';
-    if (mode === 'lab' && state.labData) { renderLab(); }
-    else if (mode === 'lab') { els.lab.innerHTML = `<div class="empty" style="position:static;min-height:300px"><div><h2>Toutes les lignées d'un laboratoire</h2><p>Cherchez un laboratoire par son nom ou son sigle : la page rassemble les thèses qui y ont été préparées et regroupe docteurs et doctorants par lignée de direction.</p></div></div>`; }
+    if (mode !== 'person') {
+      if (state.labData && (state.labData.lab.kind || 'lab') === mode) renderLab();
+      else els.lab.innerHTML = `<div class="empty" style="position:static;min-height:300px"><div><h2>${esc(ORG[mode].title)}</h2><p>${esc(ORG[mode].intro)}</p></div></div>`;
+      els.summary.innerHTML = '';
+    }
     if (mode === 'person') { state.graphKind = 'person'; if (state.graph && state.graph.rootId) render(true); }
   }
 }
-els.tabP.onclick = () => { if (state.mode !== 'person') { history.replaceState(null, '', state.graph?.rootId ? '#p=' + encodeURIComponent(state.graph.rootId) : location.pathname); setMode('person'); if (!state.graph?.rootId) { els.svg.innerHTML = ''; els.empty.hidden = false; els.toolbar.hidden = true; els.summary.innerHTML = ''; } } };
-els.tabL.onclick = () => { if (state.mode !== 'lab') { setMode('lab'); } };
+els.tabP.onclick = () => { if (state.mode !== 'person') { history.replaceState(null, '', state.graph?.rootId ? '#p=' + encodeURIComponent(state.graph.rootId) : location.pathname); setMode('person'); if (!state.graph?.rootId) { els.svg.innerHTML = ''; els.empty.hidden = false; els.toolbar.hidden = true; els.summary.innerHTML = ''; } else summarizePerson(); } };
+els.tabL.onclick = () => { if (state.mode !== 'lab') setMode('lab'); };
+els.tabE.onclick = () => { if (state.mode !== 'etab') setMode('etab'); };
 
 // ---------- routage par l'ancre de l'URL ----------
 function route() {
@@ -807,6 +829,8 @@ function route() {
   if (h.get('p')) return showPerson(h.get('p'));
   if (h.get('labo')) return showLab({ ppn: h.get('labo') });
   if (h.get('labon')) return showLab({ nom: h.get('labon') });
+  if (h.get('etab')) return showLab({ ppn: h.get('etab'), kind: 'etab' });
+  if (h.get('etabn')) return showLab({ nom: h.get('etabn'), kind: 'etab' });
   setMode(state.mode);
 }
 window.addEventListener('hashchange', route);

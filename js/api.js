@@ -135,23 +135,32 @@ export function searchTheses(q, { debut = 0, nombre = 100, tri = '' } = {}) {
 
 const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-// Recherche de laboratoires (partenaires de recherche) à partir d'un texte.
-// 1) via les thèses theses.fr dont un partenaire de recherche correspond ;
+// Organismes : laboratoires (partenaires de recherche) ou établissements de soutenance.
+export const ORG_FIELDS = {
+  lab: { n: 'partenairesRechercheN', ppn: 'partenairesRecherchePpn',
+    list: t => (t.partenairesDeRecherche || []).map(p => ({ ppn: p.ppn, nom: p.nom })) },
+  etab: { n: 'etabSoutenanceN', ppn: 'etabSoutenancePpn',
+    list: t => (t.etabSoutenanceN ? [{ ppn: t.etabSoutenancePpn, nom: t.etabSoutenanceN }] : []) },
+};
+
+// Recherche d'organismes à partir d'un texte :
+// 1) via les thèses theses.fr où un organisme de ce type correspond ;
 // 2) en complément, via le référentiel IdRef (sigles, intitulés officiels).
-export async function searchLabs(text) {
+export async function searchLabs(text, kind = 'lab') {
+  const F = ORG_FIELDS[kind];
   const terms = luceneTerms(text);
   if (!terms.length) return [];
   const labs = new Map();
   const words = terms.map(norm);
 
-  const fromTheses = searchTheses(`partenairesRechercheN:(${terms.join(' AND ')})`, { nombre: 400, tri: 'dateDesc' })
+  const fromTheses = searchTheses(`${F.n}:(${terms.join(' AND ')})`, { nombre: 400, tri: 'dateDesc' })
     .then(res => {
       for (const t of res.theses || []) {
-        for (const p of t.partenairesDeRecherche || []) {
+        for (const p of F.list(t)) {
           const n = norm(p.nom);
           if (!words.every(w => n.includes(w))) continue;
           const key = p.ppn || 'n:' + p.nom;
-          const cur = labs.get(key) || { key, ppn: p.ppn || null, nom: p.nom, type: p.type, count: 0, sample: true };
+          const cur = labs.get(key) || { key, ppn: p.ppn || null, nom: p.nom, count: 0, sample: true };
           cur.count++;
           labs.set(key, cur);
         }
@@ -161,11 +170,11 @@ export async function searchLabs(text) {
   const fromIdref = idrefOrganisations(terms).catch(() => []);
   const [, idref] = await Promise.all([fromTheses, fromIdref]);
 
-  // Labos trouvés uniquement dans IdRef : on vérifie qu'ils ont des thèses.
+  // Organismes trouvés uniquement dans IdRef : on vérifie qu'ils ont des thèses.
   const extra = idref.filter(o => !labs.has(o.ppn)).slice(0, 8);
   await Promise.all(extra.map(async o => {
     try {
-      const r = await searchTheses(`partenairesRecherchePpn:(${o.ppn})`, { nombre: 1 });
+      const r = await searchTheses(`${F.ppn}:(${o.ppn})`, { nombre: 1 });
       if (r.totalHits > 0) labs.set(o.ppn, { key: o.ppn, ppn: o.ppn, nom: o.nom, count: r.totalHits, sample: false, idref: true });
     } catch { /* ignoré */ }
   }));
@@ -198,8 +207,9 @@ async function idrefOrganisations(terms) {
 }
 
 // Toutes les thèses d'un laboratoire (pagination).
-export async function labTheses(lab, onProgress, max = 3000) {
-  const q = lab.ppn ? `partenairesRecherchePpn:(${lab.ppn})` : `partenairesRechercheN:("${lab.nom.replace(/"/g, '')}")`;
+export async function labTheses(lab, onProgress, max = lab.kind === 'etab' ? 6000 : 3000) {
+  const F = ORG_FIELDS[lab.kind || 'lab'];
+  const q = lab.ppn ? `${F.ppn}:(${lab.ppn})` : `${F.n}:("${lab.nom.replace(/"/g, '')}")`;
   const page = 500;
   const first = await searchTheses(q, { nombre: page, tri: 'dateAsc' });
   const total = Math.min(first.totalHits || 0, max);
