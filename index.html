@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Généalogie de thèse</title>
+<meta name="description" content="Retrouvez l'arbre généalogique académique d'un docteur ou d'une doctorante : directeurs de thèse, grands-directeurs… et doctorants, à partir de theses.fr.">
+<meta name="theme-color" content="#16352a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2316352a'/%3E%3Cg stroke='%23eef5f0' stroke-width='3' fill='none'%3E%3Cpath d='M32 46V30M32 30L20 18M32 30L44 18'/%3E%3C/g%3E%3Ccircle cx='32' cy='48' r='6' fill='%23ff6fa8'/%3E%3Ccircle cx='20' cy='16' r='5' fill='%23eef5f0'/%3E%3Ccircle cx='44' cy='16' r='5' fill='%23eef5f0'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Literata:ital,opsz,wght@0,7..72,500;0,7..72,600;0,7..72,700;1,7..72,500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><g stroke="#eef5f0" stroke-width="2.6" fill="none" stroke-linecap="round"><path d="M32 47V33M32 33L18 19M32 33L46 19M18 19L11 9M18 19L25 9M46 19L53 9"/></g><circle cx="32" cy="50" r="6.5" fill="#ff6fa8"/><circle cx="18" cy="19" r="4.5" fill="#d9a300"/><circle cx="46" cy="19" r="4.5" fill="#eef5f0"/><circle cx="11" cy="8" r="3.5" fill="#eef5f0"/><circle cx="25" cy="8" r="3.5" fill="#eef5f0"/><circle cx="53" cy="8" r="3.5" fill="#a3195b" stroke="#eef5f0" stroke-width="1.2"/></svg>
+      <div>
+        <h1>Généalogie de thèse</h1>
+        <p>Tapez un nom : la page remonte ses directeurs de thèse, puis les directeurs de ses directeurs, génération après génération.</p>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="Type de recherche">
+      <button role="tab" id="tab-person" aria-selected="true" aria-controls="view-person">Par personne</button>
+      <button role="tab" id="tab-lab" aria-selected="false" aria-controls="view-lab">Par laboratoire</button>
+    </div>
+
+    <form class="search" id="search" autocomplete="off" role="search">
+      <label class="sr-only" for="q" id="q-label">Nom d'un docteur ou d'une doctorante</label>
+      <div class="field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="q" type="search" placeholder="Prénom et nom" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" enterkeyhint="search">
+        <button type="submit">Rechercher</button>
+      </div>
+      <ul id="suggest" class="suggest" role="listbox" aria-labelledby="q-label" hidden></ul>
+    </form>
+
+    <div class="opts" id="opts">
+      <label>Ancêtres
+        <select id="up">
+          <option value="3">3 générations</option>
+          <option value="6" selected>6 générations</option>
+          <option value="10">10 générations</option>
+          <option value="20">20 générations</option>
+        </select>
+      </label>
+      <label>Doctorants
+        <select id="down">
+          <option value="0">aucun</option>
+          <option value="1" selected>1 génération</option>
+          <option value="2">2 générations</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="wd" checked> Compléter avec Wikidata (thèses avant 1985, à l'étranger)</label>
+    </div>
+
+    <div class="examples" id="examples"></div>
+  </div>
+</header>
+
+<main>
+  <div class="summary" id="summary" aria-live="polite"></div>
+
+  <section id="view-person" role="tabpanel" aria-labelledby="tab-person">
+    <div class="stage nopanel" id="stage">
+      <div class="canvas" id="canvas">
+        <svg id="svg" role="img" aria-label="Arbre généalogique de thèse"></svg>
+        <div class="empty" id="empty">
+          <div>
+            <svg viewBox="0 0 420 220" aria-hidden="true">
+              <g fill="none" stroke="#8fa197" stroke-width="2">
+                <path d="M210 178C210 150 120 150 120 118M210 178C210 150 300 150 300 118M120 92C120 66 70 66 70 40M120 92C120 66 170 66 170 40M300 92C300 66 300 66 300 40"/>
+              </g>
+              <g stroke-dasharray="5 4" fill="none" stroke="#8fa197" stroke-width="2"><path d="M70 22V6M300 22V6"/></g>
+              <g fill="var(--card)" stroke="var(--line)">
+                <rect x="160" y="178" width="100" height="30" rx="8" stroke="#b0185a" stroke-width="2.4"/>
+                <rect x="70" y="92" width="100" height="26" rx="8"/><rect x="250" y="92" width="100" height="26" rx="8"/>
+                <rect x="25" y="22" width="90" height="22" rx="7"/><rect x="125" y="22" width="90" height="22" rx="7"/><rect x="255" y="22" width="90" height="22" rx="7"/>
+              </g>
+              <g><circle cx="176" cy="193" r="5" fill="#a3195b"/><circle cx="84" cy="105" r="4.5" fill="#a3195b"/><circle cx="264" cy="105" r="4.5" fill="#d9a300"/><circle cx="37" cy="33" r="4" fill="#2f7d4f"/><circle cx="137" cy="33" r="4" fill="#a3195b"/><circle cx="267" cy="33" r="4" fill="#d9a300"/></g>
+              <g fill="var(--line)"><rect x="186" y="189" width="60" height="8" rx="4"/><rect x="94" y="101" width="62" height="8" rx="4"/><rect x="274" y="101" width="62" height="8" rx="4"/><rect x="46" y="29" width="56" height="7" rx="3.5"/><rect x="146" y="29" width="56" height="7" rx="3.5"/><rect x="276" y="29" width="56" height="7" rx="3.5"/></g>
+            </svg>
+            <h2>Votre lignée commence ici</h2>
+            <p>Cherchez une personne ci-dessus. Ses directeurs et directrices de thèse apparaissent au-dessus d'elle, ses doctorants en dessous. Touchez un nom pour ouvrir sa fiche.</p>
+          </div>
+        </div>
+        <div class="toolbar" id="toolbar" hidden>
+          <button type="button" id="z-in" title="Zoomer" aria-label="Zoomer"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+          <button type="button" id="z-out" title="Dézoomer" aria-label="Dézoomer"><svg viewBox="0 0 24 24"><path d="M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+          <button type="button" id="z-fit" title="Tout afficher" aria-label="Tout afficher"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+          <button type="button" id="v-list" title="Vue en liste" aria-label="Vue en liste"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/></svg></button>
+          <button type="button" id="exp-svg" title="Télécharger l'arbre (SVG)" aria-label="Télécharger l'arbre en SVG"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>
+          <button type="button" id="copy-link" title="Copier le lien" aria-label="Copier le lien de cet arbre"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></button>
+        </div>
+        <div class="status" id="status" role="status"></div>
+      </div>
+      <aside class="panel" id="panel" hidden aria-label="Fiche de la personne"></aside>
+    </div>
+    <div class="listview" id="listview" hidden></div>
+  </section>
+
+  <section id="view-lab" role="tabpanel" aria-labelledby="tab-lab" hidden>
+    <div class="lab" id="lab"></div>
+  </section>
+
+  <div class="legend" id="legend">
+    <span><i style="background:var(--d-sci)"></i>Sciences</span>
+    <span><i style="background:var(--d-let)"></i>Lettres, sciences humaines</span>
+    <span><i style="background:var(--d-droit)"></i>Droit, économie, gestion</span>
+    <span><i style="background:var(--d-sante)"></i>Santé</span>
+    <span><i style="background:var(--d-theo)"></i>Théologie</span>
+    <span><i style="background:var(--d-autre)"></i>Non renseigné</span>
+    <span><b class="ln"></b>theses.fr</span>
+    <span><b class="ln d"></b>Wikidata</span>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Les pastilles reprennent les couleurs des épitoges universitaires françaises.</p>
+    <p>Sources : <a href="https://theses.fr">theses.fr</a> (Abes) pour les thèses françaises depuis 1985 et les thèses en préparation ; <a href="https://www.wikidata.org">Wikidata</a> (propriété « directeur de thèse ») pour les générations plus anciennes ou étrangères ; <a href="https://www.idref.fr">IdRef</a> pour retrouver les laboratoires. Les rattachements Wikidata faits par simple homonymie sont signalés et doivent être vérifiés.</p>
+  </div>
+</footer>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

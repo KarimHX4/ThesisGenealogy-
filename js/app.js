@@ -1,0 +1,759 @@
+import * as api from './api.js';
+import { build, addDescendants, addAdvisors, loadPerson, labGraph } from './genealogy.js';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js';
+
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+
+const els = {
+  q: $('#q'), form: $('#search'), suggest: $('#suggest'), up: $('#up'), down: $('#down'), wd: $('#wd'),
+  opts: $('#opts'), examples: $('#examples'), summary: $('#summary'), stage: $('#stage'), canvas: $('#canvas'),
+  svg: $('#svg'), empty: $('#empty'), toolbar: $('#toolbar'), status: $('#status'), panel: $('#panel'),
+  listview: $('#listview'), viewPerson: $('#view-person'), viewLab: $('#view-lab'), lab: $('#lab'),
+  tabP: $('#tab-person'), tabL: $('#tab-lab'),
+};
+
+const state = {
+  mode: 'person',      // 'person' | 'lab'
+  graph: null,
+  graphKind: 'person', // 'person' | 'lab'
+  selected: null,
+  pos: new Map(),
+  T: { k: 1, x: 0, y: 0 },
+  seq: 0,
+  list: false,
+  labData: null,
+};
+
+const EXAMPLES = {
+  person: ['Cédric Villani', 'Laure Saint-Raymond', 'Emmanuelle Charpentier'],
+  lab: ['LESIA', "Laboratoire de mathématiques d'Orsay", 'Institut Pasteur'],
+};
+
+// ---------- couleurs d'épitoge ----------
+function discKey(d) {
+  const s = norm(d);
+  if (!s) return 'autre';
+  if (/theolog/.test(s)) return 'theo';
+  if (/medec|pharma|sante|odonto|chirurg|veterin|cancer|immuno|epidemio|physiolog|neurosc|pathol|clinique|biologie medic|soins/.test(s)) return 'sante';
+  if (/droit|juridi|econom|gestion|finance|science politique|sciences po|management|comptab|marketing/.test(s)) return 'droit';
+  if (/lettre|litter|histoire|philo|linguist|langue|sociolog|anthropo|psycho|geograph|art|musi|archeo|education|information et communication|etudes|civilisation|sciences humaines|sciences sociales|ethnolog|demograph|cinema|theatre|patrimoine/.test(s)) return 'let';
+  return 'sci';
+}
+const discColor = (n) => n.source === 'wikidata' ? 'var(--d-autre)' : `var(--d-${discKey(n.thesis?.discipline)})`;
+
+// ---------- mesure et coupe des textes ----------
+const ctx = document.createElement('canvas').getContext('2d');
+function clip(text, max, font) {
+  ctx.font = font;
+  text = String(text || '');
+  if (ctx.measureText(text).width <= max) return text;
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(text.slice(0, mid) + '…').width <= max) lo = mid; else hi = mid - 1;
+  }
+  return text.slice(0, lo).trimEnd() + '…';
+}
+const shortEtab = e => (e || '').replace(/\s*\(.*?\)\s*/g, ' ').replace(/^Université\s+(de\s+|d')?/i, 'Univ. ').trim();
+const FONT_N = '600 15px Literata, Georgia, serif';
+const FONT_M = '12.5px "Instrument Sans", system-ui, sans-serif';
+
+function genLabel(g) {
+  if (state.graphKind === 'lab') return '';
+  return ({ '-1': 'Directeurs', '-2': 'Grands-directeurs', '-3': 'Arrière-grands-directeurs', 1: 'Doctorants', 2: 'Petits-doctorants', 0: '' })[g]
+    ?? (g < 0 ? `${-g}ᵉ génération` : `${g}ᵉ génération ↓`);
+}
+function genSingular(g) {
+  return ({ '-1': 'Directeur·rice de thèse', '-2': 'Grand-parent académique', '-3': 'Arrière-grand-parent académique', 0: 'Personne de départ', 1: 'Doctorant·e', 2: 'Petit·e-doctorant·e' })[g]
+    ?? (g < 0 ? `Ancêtre, ${-g}ᵉ génération` : `Descendant·e, ${g}ᵉ génération`);
+}
+function lifespan(n) {
+  if (n.born || n.died) return `${n.born || '?'}–${n.died || ''}`;
+  return '';
+}
+function metaLine(n) {
+  if (n.source === 'wikidata') return [lifespan(n), 'Wikidata'].filter(Boolean).join(' · ');
+  const t = n.thesis;
+  if (!t) return n.loaded ? 'Thèse hors theses.fr' : '';
+  return [t.year, shortEtab(t.etab)].filter(Boolean).join(' · ');
+}
+
+// ---------- statut ----------
+let statusTimer;
+function status(msg, busy = false, ttl = 0) {
+  clearTimeout(statusTimer);
+  els.status.innerHTML = msg ? `${busy ? '<span class="spin"></span>' : ''}<span>${esc(msg)}</span>` : '';
+  if (ttl) statusTimer = setTimeout(() => status(''), ttl);
+}
+
+// ---------- rendu du graphe ----------
+function render(fit = false) {
+  const g = state.graph;
+  if (!g) return;
+  const nodes = [...g.nodes.values()];
+  const edges = [...g.edges.values()].filter(e => g.nodes.has(e.from) && g.nodes.has(e.to));
+  state.pos = layout(nodes, edges);
+  const P = state.pos;
+  const H2 = NODE_H / 2, W2 = NODE_W / 2;
+
+  const eSvg = edges.map(e => {
+    const a = P.get(e.from), b = P.get(e.to);
+    const y1 = a.y + H2, y2 = b.y - H2, my = (y1 + y2) / 2;
+    return `<path class="edge ${e.kind}" data-f="${esc(e.from)}" data-t="${esc(e.to)}" d="M${a.x},${y1} C${a.x},${my} ${b.x},${my} ${b.x},${y2}"/>`;
+  }).join('');
+
+  // étiquettes de génération, à gauche de chaque rangée
+  const rows = new Map();
+  for (const n of nodes) {
+    const p = P.get(n.id), r = rows.get(n.gen);
+    rows.set(n.gen, { x: Math.min(r?.x ?? Infinity, p.x - W2), y: p.y });
+  }
+  const labels = [...rows].map(([gen, r]) => {
+    const t = genLabel(gen);
+    return t ? `<text class="genlab" x="${r.x - 14}" y="${r.y + 5}" text-anchor="end">${esc(t)}</text>` : '';
+  }).join('');
+
+  const nSvg = nodes.map(n => {
+    const p = P.get(n.id);
+    const cls = ['node', n.source === 'wikidata' ? 'wikidata' : '', n.id === g.rootId ? 'focus' : '', n.id === state.selected ? 'sel' : ''].join(' ');
+    const badge = n.nbDoctorants ? `${n.nbDoctorants} doct.` : '';
+    const enCours = n.thesis?.enCours;
+    const nameMax = NODE_W - 42 - (enCours ? 58 : 0);
+    const metaMax = NODE_W - 30 - (badge ? 56 : 0);
+    const label = `${n.name}${n.thesis?.year ? ', thèse ' + n.thesis.year : ''}`;
+    return `<g class="${cls}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(label)}" transform="translate(${p.x - W2},${p.y - H2})">
+<rect width="${NODE_W}" height="${NODE_H}" rx="12"/>
+<circle cx="19" cy="24" r="6.5" fill="${discColor(n)}"/>
+<text class="n" x="33" y="29">${esc(clip(n.name || '?', nameMax, FONT_N))}</text>
+<text class="m" x="15" y="50">${esc(clip(metaLine(n), metaMax, FONT_M))}</text>
+${badge ? `<text class="b" x="${NODE_W - 12}" y="50" text-anchor="end">${esc(badge)}</text>` : ''}
+${enCours ? `<rect class="enc" x="${NODE_W - 66}" y="12" width="56" height="18" rx="9"/><text class="enct" x="${NODE_W - 38}" y="25" text-anchor="middle">en cours</text>` : ''}
+</g>`;
+  }).join('');
+
+  els.svg.innerHTML = `<g id="vp">${labels}${eSvg}${nSvg}</g>`;
+  applyT();
+  if (fit) smartFit();
+  highlight();
+  els.empty.hidden = true;
+  els.toolbar.hidden = false;
+  if (state.list) renderList();
+}
+
+function applyT() {
+  const vp = els.svg.querySelector('#vp');
+  if (vp) vp.setAttribute('transform', `translate(${state.T.x},${state.T.y}) scale(${state.T.k})`);
+}
+// Vue initiale : tout l'arbre s'il reste lisible, sinon zoom lisible centré sur la personne.
+function smartFit() {
+  fitView();
+  const min = 0.62;
+  if (state.T.k >= min) return;
+  const target = state.graph?.rootId && state.pos.get(state.graph.rootId);
+  const W = els.svg.clientWidth, H = els.svg.clientHeight;
+  const b = bounds(state.pos);
+  const cx = target ? target.x : (b.x0 + b.x1) / 2;
+  const cy = target ? target.y - H * 0.18 / min : b.y0 + H / 2 / min - 40;
+  state.T = { k: min, x: W / 2 - min * cx, y: H / 2 - min * cy };
+  applyT();
+}
+function fitView() {
+  const b = bounds(state.pos);
+  const left = state.graphKind === 'person' ? 190 : 20;
+  const W = els.svg.clientWidth || 800, H = els.svg.clientHeight || 600;
+  const bw = b.x1 - b.x0 + left + 40, bh = b.y1 - b.y0 + 60;
+  const k = Math.max(0.1, Math.min(W / bw, H / bh, 1.05));
+  const cx = (b.x0 - left + b.x1 + 40) / 2, cy = (b.y0 + b.y1) / 2;
+  state.T = { k, x: W / 2 - k * cx, y: H / 2 - k * cy };
+  applyT();
+}
+function zoomAt(f, px, py) {
+  const T = state.T;
+  const k = Math.min(3, Math.max(0.06, T.k * f));
+  T.x = px - (px - T.x) * (k / T.k);
+  T.y = py - (py - T.y) * (k / T.k);
+  T.k = k;
+  applyT();
+}
+function centerOn(id) {
+  const p = state.pos.get(id);
+  if (!p) return;
+  const W = els.svg.clientWidth, H = els.svg.clientHeight;
+  state.T.x = W / 2 - state.T.k * p.x;
+  state.T.y = H / 2 - state.T.k * p.y;
+  applyT();
+}
+
+function highlight() {
+  const id = state.selected;
+  els.svg.querySelectorAll('.edge').forEach(e => e.classList.toggle('hl', !!id && (e.dataset.f === id || e.dataset.t === id)));
+  els.svg.querySelectorAll('.node').forEach(n => n.classList.toggle('sel', n.dataset.id === id));
+}
+
+// ---------- interactions : déplacement, zoom, pincement ----------
+{
+  const pts = new Map();
+  let start = null, last = null, pinch = null;
+  const local = e => { const r = els.svg.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  els.svg.addEventListener('pointerdown', e => {
+    try { els.svg.setPointerCapture(e.pointerId); } catch { /* pointeur synthétique */ }
+    pts.set(e.pointerId, local(e));
+    if (pts.size === 1) { start = { ...local(e), node: e.target.closest('.node')?.dataset.id }; last = local(e); }
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }; start = null; }
+  });
+  els.svg.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, local(e));
+    if (pts.size === 2 && pinch) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      state.T.x += m.x - pinch.m.x; state.T.y += m.y - pinch.m.y;
+      zoomAt(d / pinch.d, m.x, m.y);
+      pinch = { d, m };
+    } else if (pts.size === 1 && last) {
+      const p = local(e);
+      state.T.x += p.x - last.x; state.T.y += p.y - last.y; last = p;
+      if (start && Math.hypot(p.x - start.x, p.y - start.y) > 6) { start.moved = true; els.svg.classList.add('dragging'); }
+      applyT();
+    }
+  });
+  const end = e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    els.svg.classList.remove('dragging');
+    if (pts.size < 2) pinch = null;
+    if (!pts.size) {
+      if (start && !start.moved && start.node) select(start.node);
+      start = null; last = null;
+    } else { last = [...pts.values()][0]; }
+  };
+  els.svg.addEventListener('pointerup', end);
+  els.svg.addEventListener('pointercancel', end);
+  els.svg.addEventListener('wheel', e => {
+    e.preventDefault();
+    const p = local(e);
+    zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), p.x, p.y);
+  }, { passive: false });
+  els.svg.addEventListener('keydown', e => {
+    const n = e.target.closest?.('.node');
+    if (n && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(n.dataset.id); }
+  });
+  const mid = () => ({ x: els.svg.clientWidth / 2, y: els.svg.clientHeight / 2 });
+  $('#z-in').onclick = () => { const m = mid(); zoomAt(1.25, m.x, m.y); };
+  $('#z-out').onclick = () => { const m = mid(); zoomAt(0.8, m.x, m.y); };
+  $('#z-fit').onclick = () => fitView();
+  $('#v-list').onclick = () => toggleList(true);
+  $('#exp-svg').onclick = exportSvg;
+  $('#copy-link').onclick = async () => {
+    try { await navigator.clipboard.writeText(location.href); status('Lien copié', false, 2500); }
+    catch { status(location.href, false, 8000); }
+  };
+  new ResizeObserver(() => { if (state.graph && !pts.size) applyT(); }).observe(els.canvas);
+}
+
+// ---------- fiche détaillée ----------
+async function select(id) {
+  const g = state.graph;
+  if (!g || !g.nodes.has(id)) return;
+  state.selected = id;
+  highlight();
+  openPanel();
+  renderPanel();
+  const n = g.nodes.get(id);
+  if (n.source === 'theses' && !n.loaded) {
+    try {
+      await loadPerson(g, id);
+      if (state.selected === id) { renderPanel(); render(false); }
+    } catch { /* la fiche reste partielle */ }
+  }
+}
+function openPanel() {
+  els.panel.hidden = false;
+  els.stage.classList.remove('nopanel');
+}
+function closePanel() {
+  els.panel.hidden = true;
+  els.stage.classList.add('nopanel');
+  state.selected = null;
+  highlight();
+}
+
+function personButton(id, label) {
+  return `<button type="button" class="plink" data-go="${esc(id)}">${esc(label)}</button>`;
+}
+
+function renderPanel() {
+  const g = state.graph, n = g?.nodes.get(state.selected);
+  if (!n) return;
+  const advisors = g.advisorsOf(n.id).map(id => g.nodes.get(id));
+  const students = g.studentsOf(n.id).map(id => g.nodes.get(id));
+  const t = n.thesis;
+  const gl = state.graphKind === 'person' ? genSingular(n.gen) : '';
+  const tags = [
+    gl && `<span class="tag">${esc(gl)}</span>`,
+    n.source === 'wikidata' ? '<span class="tag">Wikidata</span>' : '<span class="tag">theses.fr</span>',
+    t?.enCours ? '<span class="tag acc">Thèse en cours</span>' : '',
+  ].filter(Boolean).join(' ');
+
+  let html = `<button type="button" class="close" aria-label="Fermer la fiche">×</button>
+<h3>${esc(n.name || '?')}</h3><p class="sub">${tags}${lifespan(n) ? ' · ' + esc(lifespan(n)) : ''}</p>`;
+
+  if (t) {
+    html += `<h4>${t.enCours ? 'Thèse en préparation' : 'Thèse'}</h4>
+<p class="titre">${esc(t.titre || 'Titre non renseigné')}</p>
+<dl>
+${t.discipline ? `<dt>Discipline</dt><dd>${esc(t.discipline)}</dd>` : ''}
+${t.date ? `<dt>${t.enCours ? 'Inscription' : 'Soutenance'}</dt><dd>${esc(t.date)}</dd>` : ''}
+${t.etab ? `<dt>Établissement</dt><dd>${esc(t.etab)}</dd>` : ''}
+</dl>`;
+    const others = (n.theses || []).filter(x => x !== t && x.id !== t.id);
+    if (others.length) html += `<h4>Autres thèses</h4><ul>${others.map(o => `<li>${esc(o.titre)} <small>(${esc(o.year || '')})</small></li>`).join('')}</ul>`;
+  } else if (n.source === 'theses' && n.loaded) {
+    html += `<p class="sub">Pas de thèse de cette personne dans theses.fr (soutenue avant 1985 ou hors de France, le plus souvent).</p>`;
+  } else if (n.source === 'theses') {
+    html += `<p class="sub"><span class="spin" style="display:inline-block;vertical-align:-2px"></span> Chargement de la fiche…</p>`;
+  }
+
+  // directeurs : ceux du graphe + ceux mentionnés par la thèse
+  const dirIds = new Set(advisors.map(a => a.id));
+  const extraDirs = (t?.directeurs || []).filter(d => !dirIds.has(d.id));
+  if (advisors.length || extraDirs.length) {
+    html += `<h4>Thèse dirigée par</h4><ul>${advisors.map(a => `<li>${personButton(a.id, a.name)}${a.source === 'wikidata' ? ' <small class="tag">Wikidata</small>' : ''}</li>`).join('')}
+${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
+  }
+  if (n.wdMatch === 'nom' && advisors.some(a => a.source === 'wikidata')) {
+    html += `<p class="warn">Directeur trouvé sur Wikidata en rapprochant le nom « ${esc(n.name)} » : vérifiez qu'il s'agit bien de la même personne.</p>`;
+  }
+
+  const nbDoc = Math.max(n.nbDoctorants || 0, students.length);
+  if (nbDoc) {
+    const shown = students.slice(0, 40);
+    html += `<h4>Doctorants (${nbDoc})</h4><ul>${shown.map(s => `<li>${personButton(s.id, s.name)} <small>${esc(s.thesis?.year || '')}${s.thesis?.enCours ? ' · en cours' : ''}</small></li>`).join('')}</ul>`;
+    if (students.length > shown.length) html += `<p class="sub">et ${students.length - shown.length} autres sur l'arbre.</p>`;
+  }
+
+  const acts = [];
+  if (n.source === 'theses' && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre de ${esc(n.name)}</button>`);
+  if (n.source === 'theses' && !n.expanded && (n.nbDoctorants || !n.loaded) && students.length < (n.nbDoctorants || 1)) acts.push(`<button type="button" class="btn" data-act="down">Afficher ses doctorants${n.nbDoctorants ? ` (${n.nbDoctorants})` : ''}</button>`);
+  if (!advisors.length && state.graphKind === 'person') acts.push(`<button type="button" class="btn" data-act="up">Chercher ses directeurs de thèse</button>`);
+  if (acts.length) html += `<div class="actions">${acts.join('')}</div>`;
+
+  const links = [];
+  if (n.source === 'theses') links.push(`<a href="https://theses.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">Fiche theses.fr</a>`);
+  if (t?.id) links.push(`<a href="https://theses.fr/${encodeURIComponent(t.id)}" target="_blank" rel="noopener">La thèse</a>`);
+  if (n.hasIdref) links.push(`<a href="https://www.idref.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">IdRef</a>`);
+  if (n.wikidata) links.push(`<a href="https://www.wikidata.org/wiki/${encodeURIComponent(n.wikidata)}" target="_blank" rel="noopener">Wikidata</a>`);
+  if (n.mgp) links.push(`<a href="https://www.mathgenealogy.org/id.php?id=${encodeURIComponent(n.mgp)}" target="_blank" rel="noopener">Mathematics Genealogy</a>`);
+  if (links.length) html += `<div class="links">${links.join('')}</div>`;
+
+  els.panel.innerHTML = html;
+}
+
+els.panel.addEventListener('click', async e => {
+  if (e.target.closest('.close')) return closePanel();
+  const go = e.target.closest('[data-go]');
+  if (go) { select(go.dataset.go); centerOn(go.dataset.go); return; }
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (!act) return;
+  const g = state.graph, id = state.selected;
+  if (act === 'root') { location.hash = 'p=' + encodeURIComponent(id); return; }
+  const btn = e.target.closest('button');
+  btn.disabled = true;
+  try {
+    if (act === 'down') { status('Chargement des doctorants…', true); await addDescendants(g, id, 1); }
+    if (act === 'up') {
+      status('Recherche des directeurs…', true);
+      const before = g.nodes.size;
+      await addAdvisors(g, id);
+      if (g.nodes.size === before) status('Aucun directeur trouvé dans theses.fr ni Wikidata', false, 4000);
+    }
+    render(false);
+    renderPanel();
+    if (!/Aucun/.test(els.status.textContent)) status('');
+  } catch (err) { status(err.message || 'Erreur de chargement', false, 5000); btn.disabled = false; }
+});
+
+// ---------- vue liste ----------
+function toggleList(on) {
+  state.list = on;
+  els.canvas.hidden = on;
+  els.listview.hidden = !on;
+  if (on) { closePanel(); renderList(); } else { render(true); }
+}
+function renderList() {
+  const g = state.graph;
+  if (!g) return;
+  const gens = new Map();
+  for (const n of g.nodes.values()) { if (!gens.has(n.gen)) gens.set(n.gen, []); gens.get(n.gen).push(n); }
+  const order = [...gens.keys()].sort((a, b) => a - b);
+  const html = order.map(gen => {
+    const title = gen === 0 && state.graphKind === 'person' ? 'Personne de départ' : (genLabel(gen) || `Génération ${gen + 1}`);
+    const rows = gens.get(gen).sort((a, b) => (a.thesis?.year || a.born || 0) - (b.thesis?.year || b.born || 0)).map(n => {
+      const adv = g.advisorsOf(n.id).map(id => g.nodes.get(id)?.name).filter(Boolean);
+      const sub = [metaLine(n), n.thesis?.discipline, adv.length ? 'dir. ' + adv.join(', ') : ''].filter(Boolean).join(' · ');
+      return `<button type="button" class="row" data-id="${esc(n.id)}"><i class="dot" style="background:${discColor(n)}"></i><div><b>${esc(n.name)}</b><span>${esc(sub)}</span>${n.thesis?.titre ? `<span>${esc(n.thesis.titre)}</span>` : ''}</div></button>`;
+    }).join('');
+    return `<section class="gen"><h3>${esc(title)} (${gens.get(gen).length})</h3>${rows}</section>`;
+  }).join('');
+  els.listview.innerHTML = `<p><button type="button" class="btn" id="back-tree">Revenir à l'arbre</button></p>${html}`;
+}
+els.listview.addEventListener('click', e => {
+  if (e.target.closest('#back-tree')) return toggleList(false);
+  const r = e.target.closest('.row');
+  if (r) { toggleList(false); select(r.dataset.id); centerOn(r.dataset.id); }
+});
+
+// ---------- export SVG ----------
+function exportSvg() {
+  const src = els.svg;
+  const clone = src.cloneNode(true);
+  const props = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'font-family', 'font-size', 'font-weight', 'font-style'];
+  const a = src.querySelectorAll('*'), b = clone.querySelectorAll('*');
+  a.forEach((el, i) => {
+    const cs = getComputedStyle(el);
+    b[i].setAttribute('style', props.map(p => `${p}:${cs.getPropertyValue(p)}`).join(';'));
+  });
+  const bb = bounds(state.pos);
+  const pad = 30, left = state.graphKind === 'person' ? 190 : 0;
+  clone.querySelector('#vp').removeAttribute('transform');
+  const x = bb.x0 - pad - left, y = bb.y0 - pad, w = bb.x1 - bb.x0 + 2 * pad + left, h = bb.y1 - bb.y0 + 2 * pad;
+  clone.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+  clone.setAttribute('width', w); clone.setAttribute('height', h);
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.removeAttribute('class');
+  const bg = getComputedStyle(els.canvas).backgroundColor;
+  clone.insertAdjacentHTML('afterbegin', `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${bg}"/>`);
+  const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const root = state.graph?.nodes.get(state.graph.rootId);
+  link.href = url;
+  link.download = `genealogie-${norm(root?.name || 'these').replace(/[^a-z0-9]+/g, '-')}.svg`;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+// ---------- résumé ----------
+function summarizePerson() {
+  const g = state.graph, root = g?.nodes.get(g.rootId);
+  if (!root) return;
+  const nodes = [...g.nodes.values()];
+  const minGen = Math.min(...nodes.map(n => n.gen));
+  const oldest = nodes.filter(n => n.gen === minGen).sort((a, b) => (a.born || a.thesis?.year || 9999) - (b.born || b.thesis?.year || 9999))[0];
+  const nbAnc = nodes.filter(n => n.gen < 0).length, nbDesc = nodes.filter(n => n.gen > 0).length;
+  const parts = [];
+  if (minGen < 0) parts.push(`${-minGen} génération${minGen < -1 ? 's' : ''} d'ancêtres (${nbAnc} personnes)`);
+  else parts.push('aucun directeur de thèse trouvé');
+  if (nbDesc) parts.push(`${nbDesc} descendant${nbDesc > 1 ? 's' : ''}`);
+  if (oldest && minGen < -1) {
+    const when = oldest.born ? `né·e en ${oldest.born}` : oldest.thesis?.year ? `thèse en ${oldest.thesis.year}` : '';
+    parts.push(`ancêtre le plus lointain : ${oldest.name}${when ? ' (' + when + ')' : ''}`);
+  }
+  els.summary.innerHTML = `<h2>Lignée de ${esc(root.name)}</h2><p>${esc(parts.join(' · '))}</p>`;
+  document.title = `${root.name} · Généalogie de thèse`;
+}
+
+// ---------- chargement d'un arbre ----------
+async function showPerson(id) {
+  setMode('person', false);
+  const seq = ++state.seq;
+  state.graphKind = 'person';
+  state.selected = null;
+  closePanel();
+  if (state.list) toggleList(false);
+  els.svg.innerHTML = '';
+  els.empty.hidden = true;
+  els.summary.innerHTML = '';
+  status('Chargement de la personne…', true);
+  let lastFit = 0;
+  try {
+    const g = await build(id, {
+      up: +els.up.value, down: +els.down.value, wikidata: els.wd.checked,
+      onProgress: (msg, g) => {
+        if (seq !== state.seq) return;
+        state.graph = g;
+        status(msg, true);
+        const now = performance.now();
+        if (now - lastFit > 250) { lastFit = now; render(true); summarizePerson(); }
+      },
+    });
+    if (seq !== state.seq) return;
+    state.graph = g;
+    render(true);
+    summarizePerson();
+    status('');
+    if (!matchMedia('(max-width: 900px)').matches) select(g.rootId);
+  } catch (err) {
+    if (seq !== state.seq) return;
+    status('');
+    state.graph = null;
+    els.svg.innerHTML = '';
+    els.toolbar.hidden = true;
+    els.empty.hidden = false;
+    els.empty.innerHTML = `<div><h2>Impossible de construire l'arbre</h2><p class="error">${esc(err.message || 'Erreur inconnue')}</p>
+<p>${err.kind === 'network' ? 'Vérifiez votre connexion. Si le problème persiste, theses.fr est peut-être en maintenance.' : 'Essayez une autre orthographe ou une autre personne.'}</p></div>`;
+  }
+}
+
+// ---------- laboratoire ----------
+async function showLab(lab) {
+  setMode('lab', false);
+  const seq = ++state.seq;
+  els.viewPerson.hidden = true;
+  els.summary.innerHTML = '';
+  els.lab.innerHTML = `<p class="status" style="position:static;display:inline-flex"><span class="spin"></span><span id="lab-prog">Chargement des thèses du laboratoire…</span></p>`;
+  try {
+    const { theses, totalHits } = await api.labTheses(lab, (n, total) => {
+      const el = $('#lab-prog');
+      if (el && seq === state.seq) el.textContent = `Chargement des thèses : ${n} / ${total}`;
+    });
+    if (seq !== state.seq) return;
+    if (!lab.nom) {
+      for (const t of theses) for (const p of t.partenairesDeRecherche || []) if (p.ppn === lab.ppn) lab.nom = p.nom;
+    }
+    state.labData = { lab, theses, totalHits, graph: labGraph(theses) };
+    renderLab();
+  } catch (err) {
+    if (seq !== state.seq) return;
+    els.lab.innerHTML = `<p class="error">${esc(err.message || 'Erreur de chargement')}</p>`;
+  }
+}
+
+function renderLab(filter = '') {
+  const { lab, theses, totalHits, graph: g } = state.labData;
+  const infos = theses.map(t => ({ year: api.yearOf(t.dateSoutenance || t.datePremiereInscriptionDoctorat), enCours: /cours/i.test(t.status || '') }));
+  const sout = infos.filter(i => !i.enCours), enc = infos.length - sout.length;
+  const years = sout.map(i => i.year).filter(Boolean);
+  const y0 = Math.min(...years), y1 = Math.max(...years);
+  const dirs = [...g.nodes.values()].filter(n => g.studentsOf(n.id).length).length;
+  document.title = `${lab.nom || 'Laboratoire'} · Généalogie de thèse`;
+
+  let hist = '';
+  if (years.length) {
+    const counts = new Map();
+    for (const y of years) counts.set(y, (counts.get(y) || 0) + 1);
+    const max = Math.max(...counts.values());
+    const bars = [];
+    for (let y = y0; y <= y1; y++) bars.push(`<div style="height:${((counts.get(y) || 0) / max) * 100}%" title="${y} : ${counts.get(y) || 0} thèse(s)"></div>`);
+    hist = `<div class="hist"><h3>Thèses soutenues par année</h3><div class="bars" role="img" aria-label="Histogramme des soutenances de ${y0} à ${y1}">${bars.join('')}</div><div class="axis"><span>${y0}</span><span>${y1}</span></div></div>`;
+  }
+
+  // lignées : directeurs sans directeur dans le labo, classés par taille de descendance
+  const descCount = new Map();
+  const countDesc = (id, seen = new Set()) => {
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    let c = 0;
+    for (const s of g.studentsOf(id)) c += 1 + countDesc(s, seen);
+    return c;
+  };
+  const roots = [...g.nodes.values()].filter(n => !g.advisorsOf(n.id).length && g.studentsOf(n.id).length);
+  for (const r of roots) descCount.set(r.id, countDesc(r.id));
+  roots.sort((a, b) => descCount.get(b.id) - descCount.get(a.id));
+
+  const f = norm(filter);
+  const names = (id, seen = new Set()) => {
+    if (seen.has(id)) return '';
+    seen.add(id);
+    return norm(g.nodes.get(id).name) + ' ' + g.studentsOf(id).map(s => names(s, seen)).join(' ');
+  };
+  const shown = (f ? roots.filter(r => names(r.id).includes(f)) : roots);
+  const treeHtml = (id, seen) => {
+    const kids = g.studentsOf(id).filter(s => !seen.has(s));
+    if (!kids.length) return '';
+    kids.forEach(k => seen.add(k));
+    const items = kids.map(k => g.nodes.get(k)).sort((a, b) => (a.thesis?.year || 0) - (b.thesis?.year || 0)).map(k =>
+      `<li><button type="button" data-p="${esc(k.id)}">${esc(k.name)}</button> <small>${esc(k.thesis?.year || '')}${k.thesis?.enCours ? ' · en cours' : ''}</small>${treeHtml(k.id, seen)}</li>`).join('');
+    return `<ul>${items}</ul>`;
+  };
+  const limit = state.labLimit || 40;
+  const lignees = shown.slice(0, limit).map((r, i) => `<details class="lignee"${i < 3 && !f ? ' open' : ''}${f ? ' open' : ''}>
+<summary><b>${esc(r.name)}</b><span>${descCount.get(r.id)} descendant${descCount.get(r.id) > 1 ? 's' : ''} dans le laboratoire</span></summary>
+<div class="tree"><button type="button" data-p="${esc(r.id)}" class="plink">Voir l'arbre complet de ${esc(r.name)}</button>${treeHtml(r.id, new Set([r.id]))}</div></details>`).join('');
+
+  const links = [lab.ppn && `<a href="https://theses.fr/${encodeURIComponent(lab.ppn)}" target="_blank" rel="noopener">Page theses.fr</a>`,
+    lab.ppn && `<a href="https://www.idref.fr/${encodeURIComponent(lab.ppn)}" target="_blank" rel="noopener">IdRef</a>`].filter(Boolean).join(' · ');
+
+  els.lab.innerHTML = `<div class="labhead"><h2>${esc(lab.nom || 'Laboratoire')}</h2><div class="links">${links}</div></div>
+<div class="figs">
+<div class="fig"><b>${totalHits}</b><span>thèses liées${theses.length < totalHits ? ` (${theses.length} analysées)` : ''}</span></div>
+<div class="fig"><b>${sout.length}</b><span>soutenues</span></div>
+<div class="fig"><b>${enc}</b><span>en préparation</span></div>
+<div class="fig"><b>${dirs}</b><span>directeurs et directrices</span></div>
+${years.length ? `<div class="fig"><b>${y0}–${y1}</b><span>période des soutenances</span></div>` : ''}
+</div>
+${hist}
+<div class="lignees"><h3>Lignées du laboratoire</h3>
+<div class="tools"><label class="sr-only" for="lab-filter">Filtrer par nom</label><input id="lab-filter" type="search" placeholder="Filtrer par nom" value="${esc(filter)}"><button type="button" class="btn" id="lab-graph">Voir le graphe du laboratoire</button></div>
+${lignees || '<p class="sub">Aucune lignée ne correspond.</p>'}
+${shown.length > limit ? `<button type="button" class="btn" id="lab-more">Afficher les ${shown.length - limit} autres lignées</button>` : ''}
+</div>`;
+  els.summary.innerHTML = '';
+}
+
+els.lab.addEventListener('click', e => {
+  const p = e.target.closest('[data-p]');
+  if (p) { location.hash = 'p=' + encodeURIComponent(p.dataset.p); return; }
+  if (e.target.closest('#lab-more')) { state.labLimit = (state.labLimit || 40) + 60; renderLab($('#lab-filter').value); return; }
+  if (e.target.closest('#lab-graph')) {
+    state.graph = state.labData.graph;
+    state.graph.rootId = null;
+    state.graphKind = 'lab';
+    state.selected = null;
+    els.viewPerson.hidden = false;
+    closePanel();
+    if (state.list) toggleList(false);
+    render(true);
+    status(`${state.graph.nodes.size} personnes, ${state.graph.edges.size} liens de direction`, false, 5000);
+    els.viewPerson.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+});
+let filterTimer;
+els.lab.addEventListener('input', e => {
+  if (e.target.id !== 'lab-filter') return;
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => {
+    const v = e.target.value, pos = e.target.selectionStart;
+    renderLab(v);
+    const inp = $('#lab-filter'); inp.focus(); inp.setSelectionRange(pos, pos);
+  }, 250);
+});
+
+// ---------- recherche et suggestions ----------
+let sugItems = [], sugIndex = -1, sugTimer, sugSeq = 0;
+function showSuggest(items, info) {
+  sugItems = items; sugIndex = -1;
+  const html = items.map((it, i) => `<li role="option" id="sug-${i}" data-i="${i}" aria-selected="false"><span class="nm">${esc(it.title)}</span><span class="meta">${esc(it.meta)}</span></li>`).join('')
+    + (info ? `<li class="info" role="presentation">${esc(info)}</li>` : '');
+  els.suggest.innerHTML = html;
+  els.suggest.hidden = !html;
+  els.q.setAttribute('aria-expanded', String(!!html));
+}
+function hideSuggest() { els.suggest.hidden = true; els.q.setAttribute('aria-expanded', 'false'); }
+function moveSug(d) {
+  if (!sugItems.length) return;
+  sugIndex = (sugIndex + d + sugItems.length) % sugItems.length;
+  els.suggest.querySelectorAll('[role=option]').forEach((li, i) => li.setAttribute('aria-selected', String(i === sugIndex)));
+  els.q.setAttribute('aria-activedescendant', 'sug-' + sugIndex);
+  els.suggest.querySelector(`#sug-${sugIndex}`)?.scrollIntoView({ block: 'nearest' });
+}
+function choose(i) {
+  const it = sugItems[i];
+  if (!it) return;
+  hideSuggest();
+  els.q.blur();
+  if (location.hash.slice(1) === it.hash) route(); // même cible : recharge
+  else location.hash = it.hash;
+}
+
+function personItems(res) {
+  return (res.personnes || []).map(p => {
+    const r = p.roles || {};
+    const aut = r['Auteur / Autrice'] || 0, dir = r['Directeur / Directrice'] || 0;
+    const roles = [aut ? `${aut} thèse${aut > 1 ? 's' : ''}` : '', dir ? `${dir} thèse${dir > 1 ? 's' : ''} dirigée${dir > 1 ? 's' : ''}` : ''].filter(Boolean).join(', ');
+    return {
+      title: api.fullName(p),
+      meta: [roles, (p.disciplines || [])[0], (p.etablissements || [])[0]].filter(Boolean).join(' · '),
+      hash: 'p=' + encodeURIComponent(p.id),
+    };
+  });
+}
+async function suggestPersons(q, auto = false) {
+  const my = ++sugSeq;
+  try {
+    const res = await api.searchPersons(q, 8);
+    if (my !== sugSeq) return;
+    const items = personItems(res);
+    if (auto) {
+      const exact = items.find(it => norm(it.title) === norm(q));
+      if (exact) { sugItems = [exact]; return choose(0); }
+    }
+    showSuggest(items, items.length ? (res.totalHits > items.length ? `${res.totalHits} personnes trouvées : précisez le nom pour affiner.` : '') : 'Aucune personne trouvée sur theses.fr.');
+  } catch (err) { if (my === sugSeq) showSuggest([], err.message); }
+}
+async function suggestLabs(q) {
+  const my = ++sugSeq;
+  showSuggest([], 'Recherche des laboratoires…');
+  try {
+    const labs = await api.searchLabs(q);
+    if (my !== sugSeq) return;
+    showSuggest(labs.map(l => ({
+      title: l.nom,
+      meta: [l.idref && !l.sample ? `${l.count} thèses` : `présent dans ${l.count} thèse${l.count > 1 ? 's' : ''} de l'échantillon`, l.ppn ? `IdRef ${l.ppn}` : ''].filter(Boolean).join(' · '),
+      hash: l.ppn ? 'labo=' + encodeURIComponent(l.ppn) : 'labon=' + encodeURIComponent(l.nom),
+    })), labs.length ? '' : 'Aucun laboratoire trouvé. Essayez le sigle ou un mot de l\'intitulé.');
+  } catch (err) { if (my === sugSeq) showSuggest([], err.message); }
+}
+
+els.q.addEventListener('input', () => {
+  clearTimeout(sugTimer);
+  const q = els.q.value.trim();
+  if (q.length < 2) { hideSuggest(); return; }
+  sugTimer = setTimeout(() => state.mode === 'person' ? suggestPersons(q) : (q.length >= 3 && suggestLabs(q)), state.mode === 'person' ? 260 : 650);
+});
+els.q.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); moveSug(1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); moveSug(-1); }
+  else if (e.key === 'Escape') hideSuggest();
+});
+els.form.addEventListener('submit', e => {
+  e.preventDefault();
+  if (sugIndex >= 0 && !els.suggest.hidden) return choose(sugIndex);
+  const q = els.q.value.trim();
+  if (!q) return;
+  clearTimeout(sugTimer);
+  state.mode === 'person' ? suggestPersons(q, true) : suggestLabs(q);
+});
+els.suggest.addEventListener('pointerdown', e => e.preventDefault());
+els.suggest.addEventListener('click', e => { const li = e.target.closest('[data-i]'); if (li) choose(+li.dataset.i); });
+document.addEventListener('click', e => { if (!els.form.contains(e.target)) hideSuggest(); });
+
+els.examples.addEventListener('click', e => {
+  const c = e.target.closest('.chip');
+  if (!c) return;
+  els.q.value = c.dataset.q;
+  state.mode === 'person' ? suggestPersons(c.dataset.q, true) : suggestLabs(c.dataset.q);
+});
+
+[els.up, els.down, els.wd].forEach(el => el.addEventListener('change', () => {
+  if (state.mode === 'person' && state.graphKind === 'person' && state.graph?.rootId) showPerson(state.graph.rootId);
+}));
+
+// ---------- onglets ----------
+function setMode(mode, resetView = true) {
+  state.mode = mode;
+  els.tabP.setAttribute('aria-selected', String(mode === 'person'));
+  els.tabL.setAttribute('aria-selected', String(mode === 'lab'));
+  els.viewPerson.hidden = mode !== 'person';
+  els.viewLab.hidden = mode !== 'lab';
+  els.opts.style.display = mode === 'person' ? '' : 'none';
+  els.q.placeholder = mode === 'person' ? 'Prénom et nom' : 'Nom ou sigle du laboratoire';
+  $('#q-label').textContent = mode === 'person' ? "Nom d'un docteur ou d'une doctorante" : 'Nom ou sigle du laboratoire';
+  els.examples.innerHTML = 'Essayer : ' + EXAMPLES[mode].map(x => `<button type="button" class="chip" data-q="${esc(x)}">${esc(x)}</button>`).join('');
+  if (resetView) {
+    hideSuggest();
+    els.q.value = '';
+    if (mode === 'lab' && state.labData) { renderLab(); }
+    else if (mode === 'lab') { els.lab.innerHTML = `<div class="empty" style="position:static;min-height:300px"><div><h2>Toutes les lignées d'un laboratoire</h2><p>Cherchez un laboratoire par son nom ou son sigle : la page rassemble les thèses qui y ont été préparées et regroupe docteurs et doctorants par lignée de direction.</p></div></div>`; }
+    if (mode === 'person') { state.graphKind = 'person'; if (state.graph && state.graph.rootId) render(true); }
+  }
+}
+els.tabP.onclick = () => { if (state.mode !== 'person') { history.replaceState(null, '', state.graph?.rootId ? '#p=' + encodeURIComponent(state.graph.rootId) : location.pathname); setMode('person'); if (!state.graph?.rootId) { els.svg.innerHTML = ''; els.empty.hidden = false; els.toolbar.hidden = true; els.summary.innerHTML = ''; } } };
+els.tabL.onclick = () => { if (state.mode !== 'lab') { setMode('lab'); } };
+
+// ---------- routage par l'ancre de l'URL ----------
+function route() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('p')) return showPerson(h.get('p'));
+  if (h.get('labo')) return showLab({ ppn: h.get('labo') });
+  if (h.get('labon')) return showLab({ nom: h.get('labon') });
+  setMode(state.mode);
+}
+window.addEventListener('hashchange', route);
+document.fonts?.ready.then(() => { if (state.graph) render(false); });
+setMode('person');
+route();
+}

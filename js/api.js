@@ -1,0 +1,232 @@
+// Accès aux sources de données : theses.fr (principale), Wikidata et IdRef (compléments).
+// Toutes ces API sont interrogées directement depuis le navigateur (CORS / JSONP).
+
+export const THESES_API = 'https://theses.fr/api/v1';
+const WIKIDATA_SPARQL = 'https://query.wikidata.org/sparql';
+const IDREF_SOLR = 'https://www.idref.fr/Sru/Solr';
+
+// Possibilité de brancher des données simulées (tests hors ligne).
+const MOCK = typeof window !== 'undefined' ? window.__THESES_MOCK__ : null;
+
+// ---------- utilitaires ----------
+const cache = new Map();
+
+function memo(key, fn) {
+  if (cache.has(key)) return cache.get(key);
+  const p = fn().catch(err => { cache.delete(key); throw err; });
+  cache.set(key, p);
+  return p;
+}
+
+// Limiteur de concurrence : évite de saturer theses.fr.
+function limiter(max) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= max || !queue.length) return;
+    active++;
+    const { fn, res, rej } = queue.shift();
+    fn().then(res, rej).finally(() => { active--; next(); });
+  };
+  return fn => new Promise((res, rej) => { queue.push({ fn, res, rej }); next(); });
+}
+const limitTheses = limiter(4);
+const limitWd = limiter(2);
+
+export class ApiError extends Error {
+  constructor(message, kind) { super(message); this.kind = kind; }
+}
+
+async function getJSON(url, opts = {}) {
+  if (MOCK) return MOCK(url);
+  let resp;
+  try {
+    resp = await fetch(url, { headers: { Accept: 'application/json' }, ...opts });
+  } catch (e) {
+    throw new ApiError('Le service est injoignable (réseau ou blocage CORS).', 'network');
+  }
+  if (resp.status === 404) return null;
+  if (!resp.ok) throw new ApiError(`Erreur ${resp.status} du service.`, 'http');
+  return resp.json();
+}
+
+// Échappement de la syntaxe Lucene/Elasticsearch (query_string).
+export function escapeQuery(s) {
+  return s.replace(/[+\-=&|><!(){}\[\]^"~*?:\\/]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function luceneTerms(s) {
+  return escapeQuery(s).split(' ').filter(Boolean);
+}
+
+export function yearOf(date) {
+  const m = date && String(date).match(/(\d{4})/);
+  return m ? +m[1] : null;
+}
+
+// Les noms sont parfois tout en majuscules : on les rend lisibles.
+export function prettyName(s) {
+  if (!s) return '';
+  if (s !== s.toUpperCase()) return s;
+  return s.toLowerCase().replace(/(^|[\s\-'’])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+}
+
+export function fullName(p) {
+  return [prettyName(p.prenom), prettyName(p.nom)].filter(Boolean).join(' ');
+}
+
+// ---------- theses.fr : personnes ----------
+export function searchPersons(q, nombre = 8) {
+  const terms = luceneTerms(q);
+  if (!terms.length) return Promise.resolve({ totalHits: 0, personnes: [] });
+  const url = `${THESES_API}/personnes/recherche/?q=${encodeURIComponent(terms.join(' '))}&debut=0&nombre=${nombre}&tri=pertinence`;
+  return getJSON(url).then(r => r || { totalHits: 0, personnes: [] });
+}
+
+export function getPerson(id) {
+  return memo('p:' + id, () => limitTheses(() =>
+    getJSON(`${THESES_API}/personnes/personne/${encodeURIComponent(id)}`)));
+}
+
+// ---------- theses.fr : thèses / laboratoires ----------
+export function searchTheses(q, { debut = 0, nombre = 100, tri = '' } = {}) {
+  const url = `${THESES_API}/theses/recherche/?q=${encodeURIComponent(q)}&debut=${debut}&nombre=${nombre}${tri ? '&tri=' + tri : ''}`;
+  return limitTheses(() => getJSON(url)).then(r => r || { totalHits: 0, theses: [] });
+}
+
+const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+// Recherche de laboratoires (partenaires de recherche) à partir d'un texte.
+// 1) via les thèses theses.fr dont un partenaire de recherche correspond ;
+// 2) en complément, via le référentiel IdRef (sigles, intitulés officiels).
+export async function searchLabs(text) {
+  const terms = luceneTerms(text);
+  if (!terms.length) return [];
+  const labs = new Map();
+  const words = terms.map(norm);
+
+  const fromTheses = searchTheses(`partenairesRechercheN:(${terms.join(' AND ')})`, { nombre: 400, tri: 'dateDesc' })
+    .then(res => {
+      for (const t of res.theses || []) {
+        for (const p of t.partenairesDeRecherche || []) {
+          const n = norm(p.nom);
+          if (!words.every(w => n.includes(w))) continue;
+          const key = p.ppn || 'n:' + p.nom;
+          const cur = labs.get(key) || { key, ppn: p.ppn || null, nom: p.nom, type: p.type, count: 0, sample: true };
+          cur.count++;
+          labs.set(key, cur);
+        }
+      }
+    });
+
+  const fromIdref = idrefOrganisations(terms).catch(() => []);
+  const [, idref] = await Promise.all([fromTheses, fromIdref]);
+
+  // Labos trouvés uniquement dans IdRef : on vérifie qu'ils ont des thèses.
+  const extra = idref.filter(o => !labs.has(o.ppn)).slice(0, 8);
+  await Promise.all(extra.map(async o => {
+    try {
+      const r = await searchTheses(`partenairesRecherchePpn:(${o.ppn})`, { nombre: 1 });
+      if (r.totalHits > 0) labs.set(o.ppn, { key: o.ppn, ppn: o.ppn, nom: o.nom, count: r.totalHits, sample: false, idref: true });
+    } catch { /* ignoré */ }
+  }));
+
+  return [...labs.values()].sort((a, b) => b.count - a.count).slice(0, 25);
+}
+
+// IdRef Solr en JSONP (le service ne renvoie pas d'en-têtes CORS).
+let jsonpSeq = 0;
+function jsonp(url, timeout = 8000) {
+  if (MOCK) return Promise.resolve(MOCK(url));
+  return new Promise((resolve, reject) => {
+    const cb = `__idref_cb_${Date.now()}_${jsonpSeq++}`;
+    const s = document.createElement('script');
+    const clean = () => { delete window[cb]; s.remove(); clearTimeout(t); };
+    const t = setTimeout(() => { clean(); reject(new Error('timeout')); }, timeout);
+    window[cb] = data => { clean(); resolve(data); };
+    s.onerror = () => { clean(); reject(new Error('jsonp')); };
+    s.src = url + (url.includes('?') ? '&' : '?') + 'json.wrf=' + cb;
+    document.head.appendChild(s);
+  });
+}
+
+async function idrefOrganisations(terms) {
+  const q = `corpname_t:(${terms.join(' AND ')}) AND recordtype_z:b`;
+  const url = `${IDREF_SOLR}?q=${encodeURIComponent(q)}&fl=ppn_z,affcourt_z&rows=15&wt=json`;
+  const data = await jsonp(url);
+  return (data?.response?.docs || []).map(d => ({ ppn: d.ppn_z, nom: d.affcourt_z }))
+    .filter(d => d.ppn && d.nom);
+}
+
+// Toutes les thèses d'un laboratoire (pagination).
+export async function labTheses(lab, onProgress, max = 3000) {
+  const q = lab.ppn ? `partenairesRecherchePpn:(${lab.ppn})` : `partenairesRechercheN:("${lab.nom.replace(/"/g, '')}")`;
+  const page = 500;
+  const first = await searchTheses(q, { nombre: page, tri: 'dateAsc' });
+  const total = Math.min(first.totalHits || 0, max);
+  const all = [...(first.theses || [])];
+  onProgress?.(all.length, total);
+  for (let debut = page; debut < total; debut += page) {
+    const r = await searchTheses(q, { debut, nombre: page, tri: 'dateAsc' });
+    all.push(...(r.theses || []));
+    onProgress?.(all.length, total);
+  }
+  return { theses: all, totalHits: first.totalHits || 0 };
+}
+
+// ---------- Wikidata : directeurs antérieurs à 1985 / hors de France ----------
+function sparql(query) {
+  const url = `${WIKIDATA_SPARQL}?format=json&query=${encodeURIComponent(query)}`;
+  return memo('wd:' + query, () => limitWd(() => getJSON(url)));
+}
+const qid = uri => uri && uri.split('/').pop();
+const val = (b, k) => b[k]?.value;
+
+// Trouve l'entité Wikidata correspondant à une personne.
+// Correspondance « certaine » par identifiant IdRef (P269), sinon « probable » par nom exact,
+// uniquement si un seul humain portant ce nom a un directeur ou des doctorants renseignés.
+export async function findWikidata(person) {
+  if (person.hasIdref && /^\d{8}[\dX]$/i.test(person.id)) {
+    const r = await sparql(`SELECT ?p WHERE { ?p wdt:P269 "${person.id}" } LIMIT 2`);
+    const rows = r?.results?.bindings || [];
+    if (rows.length === 1) return { qid: qid(val(rows[0], 'p')), match: 'idref' };
+  }
+  const label = fullName(person).replace(/["\\]/g, '');
+  if (!label.includes(' ')) return null;
+  const r = await sparql(`SELECT DISTINCT ?p WHERE {
+    VALUES ?l { "${label}"@fr "${label}"@en "${label}"@mul }
+    ?p rdfs:label ?l ; wdt:P31 wd:Q5 .
+    FILTER EXISTS { { ?p wdt:P184 [] } UNION { ?p wdt:P185 [] } UNION { [] wdt:P184 ?p } }
+  } LIMIT 3`);
+  const rows = r?.results?.bindings || [];
+  if (rows.length === 1) return { qid: qid(val(rows[0], 'p')), match: 'nom' };
+  return null;
+}
+
+// Ascendance complète (directeurs de thèse, P184) d'une entité Wikidata.
+export async function wikidataAncestors(q) {
+  const r = await sparql(`SELECT ?s ?a ?aLabel ?born ?died ?mgp ?idref ?thesis WHERE {
+    wd:${q} wdt:P184* ?s . ?s wdt:P184 ?a .
+    OPTIONAL { ?a wdt:P569 ?born } OPTIONAL { ?a wdt:P570 ?died }
+    OPTIONAL { ?a wdt:P549 ?mgp } OPTIONAL { ?a wdt:P269 ?idref }
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "fr,en,mul,de,it,es". }
+  } LIMIT 3000`);
+  const rows = r?.results?.bindings || [];
+  return rows.map(b => ({
+    student: qid(val(b, 's')),
+    advisor: qid(val(b, 'a')),
+    label: val(b, 'aLabel'),
+    born: yearOf(val(b, 'born')),
+    died: yearOf(val(b, 'died')),
+    mgp: val(b, 'mgp'),
+    idref: val(b, 'idref'),
+  }));
+}
+
+// Informations de base d'une entité (pour la personne de départ).
+export async function wikidataInfo(q) {
+  const r = await sparql(`SELECT ?born ?died ?mgp WHERE {
+    OPTIONAL { wd:${q} wdt:P569 ?born } OPTIONAL { wd:${q} wdt:P570 ?died } OPTIONAL { wd:${q} wdt:P549 ?mgp }
+  } LIMIT 1`);
+  const b = r?.results?.bindings?.[0] || {};
+  return { born: yearOf(val(b, 'born')), died: yearOf(val(b, 'died')), mgp: val(b, 'mgp') };
+}
