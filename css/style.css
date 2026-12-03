@@ -121,6 +121,8 @@ main { max-width: 1400px; margin: 0 auto; padding: 18px max(2vw, 10px) 40px; dis
 .edge.wikidata { stroke-dasharray: 6 5; }
 .edge.datacite { stroke-dasharray: 3 4; stroke: light-dark(#3f7f8c, #6fb3c0); }
 .edge.mgp { stroke-dasharray: 10 4; stroke: light-dark(#5d3d91, #a98ad8); }
+.edge.sudoc { stroke: light-dark(#9a6a32, #d3a36a); }
+.edge.archives { stroke-dasharray: 9 3 2 3; stroke: light-dark(#2f7a55, #72c79c); stroke-width: 1.8; }
 .edge.manual { stroke: var(--d-let); stroke-width: 2; }
 .edge.probable { stroke-dasharray: 2 5; stroke: var(--accent); }
 .edge.back { opacity: .35; }
@@ -189,6 +191,7 @@ main { max-width: 1400px; margin: 0 auto; padding: 18px max(2vw, 10px) 40px; dis
 .links { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 16px; font-size: 14.5px; }
 .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--paper); color: var(--muted); }
 .tag.acc { background: var(--accent-soft); color: var(--accent); }
+.srcnote { background: light-dark(#eef6f1, #1d2b24); border-radius: 10px; padding: 8px 12px; font-size: 13.5px; margin-top: 10px; line-height: 1.45; }
 .warn { background: var(--accent-soft); color: var(--ink); border-radius: 10px; padding: 8px 12px; font-size: 14px; margin-top: 12px; }
 
 /* ---------- vue liste ---------- */

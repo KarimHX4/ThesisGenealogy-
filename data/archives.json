@@ -1,0 +1,37 @@
+{
+  "_lisez-moi": "Liens d'encadrement relevés à la main dans des documents fiables (notices de titres et travaux, hommages publiés par les observatoires...). Chaque lien cite sa source. Identifiants : IdRef (9 caractères) ou Wikidata (wd:Q...). role : direction | co-encadrement.",
+  "sources": {
+    "pecker-1967": {
+      "titre": "Jean-Claude Pecker, Titres et travaux (1er octobre 1967), p. 30-31 — bibliothèque de l'Observatoire de la Côte d'Azur",
+      "url": "https://mauca.oca.eu/images/OCA/FR/BIB_fichiers/BIBNUM-INTRANET/OUVRAGES-NUM/OCA-NI-008450-8450-PECKER-TITRES-ET-TRAVAUX_OCR.pdf"
+    },
+    "hommage-baglin-2026": {
+      "titre": "Observatoire de Paris – PSL, « A tribute to Annie Baglin » (30 juin 2026)",
+      "url": "https://lira.observatoiredeparis.psl.eu/A-tribute-to-Annie-Baglin"
+    }
+  },
+  "liens": [
+    { "eleve": "035802839", "eleveNom": "Annie Baglin", "encadrant": "02873291X", "encadrantNom": "Évry Schatzman",
+      "annee": 1967, "these": "Thèse sur l'évolution des étoiles dégénérées chaudes, soutenue à l'Institut d'astrophysique de Paris", "role": "direction", "source": "hommage-baglin-2026" },
+    { "eleve": "02708177X", "eleveNom": "Françoise Praderie", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": 1967, "these": "Doctorat ès sciences, Paris (F. Eugène-Praderie)", "role": "direction", "source": "pecker-1967" },
+    { "eleve": "075557746", "eleveNom": "Philippe Delache", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": 1967, "these": "Doctorat ès sciences, Paris", "role": "direction", "source": "pecker-1967" },
+    { "eleve": "075556928", "eleveNom": "Yvette Cuny", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": 1967, "these": "Doctorat ès sciences, Paris", "role": "direction", "source": "pecker-1967" },
+    { "eleve": "030000262", "eleveNom": "Robert Kandel", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": 1967, "these": "Doctorat ès sciences, Paris", "role": "direction", "source": "pecker-1967" },
+    { "eleve": "084051612", "eleveNom": "Henri Van Regemorter", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": 1958, "these": "Doctorat ès sciences, Paris", "role": "direction", "source": "pecker-1967" },
+    { "eleve": "029042895", "eleveNom": "Paul Feautrier", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": 1962, "these": "Thèse de 3e cycle, Paris", "role": "direction", "source": "pecker-1967" },
+    { "eleve": "05656385X", "eleveNom": "François Roddier", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": 1964, "these": "Doctorat ès sciences, Paris — Pecker en a dirigé la partie théorique", "role": "co-encadrement", "source": "pecker-1967" },
+    { "eleve": "026738716", "eleveNom": "Roger-Maurice Bonnet", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": null, "these": "Thèse en préparation en 1967 — Pecker en dirigeait la partie théorique", "role": "co-encadrement", "source": "pecker-1967" },
+    { "eleve": "026982935", "eleveNom": "Pierre Léna", "encadrant": "027062112", "encadrantNom": "Jean-Claude Pecker",
+      "annee": null, "these": "Thèse en préparation en 1967 — Pecker en dirigeait la partie théorique", "role": "co-encadrement", "source": "pecker-1967" },
+    { "eleve": "027062112", "eleveNom": "Jean-Claude Pecker", "encadrant": "02873291X", "encadrantNom": "Évry Schatzman",
+      "annee": 1950, "these": "Doctorat ès sciences physiques, Paris ; attaché de recherche au CNRS de 1946 à 1950 « sous la direction de M. E. Schatzman »", "role": "direction", "source": "pecker-1967" }
+  ]
+}

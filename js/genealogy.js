@@ -1,6 +1,7 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=44';
+import * as api from './api.js?v=45';
+
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -57,10 +58,10 @@ export class Graph {
     const n = this.nodes.get(id);
     if (n && (n.gen === undefined || n._genSet !== true)) { n.gen = gen; n._genSet = true; }
   }
-  link(from, to, kind = 'theses') {
+  link(from, to, kind = 'theses', meta = null) {
     if (from === to) return;
     const key = from + '>' + to;
-    if (!this.edges.has(key)) this.edges.set(key, { from, to, kind });
+    if (!this.edges.has(key)) this.edges.set(key, meta ? { from, to, kind, meta } : { from, to, kind });
   }
   advisorsOf(id) { return [...this.edges.values()].filter(e => e.to === id).map(e => e.from); }
   studentsOf(id) { return [...this.edges.values()].filter(e => e.from === id).map(e => e.to); }
@@ -93,7 +94,7 @@ function nodeFromRef(ref, extra = {}) {
 // Charge une personne et l'intègre au graphe (fusionne si déjà présente).
 export async function loadPerson(g, id) {
   const p = await api.getPerson(id);
-  if (!p) return null;
+  if (!p) { const n = g.nodes.get(id); if (n) n.loaded = true; return null; }
   return g.upsert(p.id, nodeFromPerson(p));
 }
 
@@ -124,34 +125,77 @@ async function ascend(g, frontier, up, { report, roots = [] } = {}) {
       const n = g.nodes.get(id);
       return n.source === 'theses' && !n.loaded ? loadPerson(g, id).catch(() => null) : null;
     }));
-    for (const id of frontier) {
+    const found = await Promise.all(frontier.map(id => parentsOf(g, id)));
+    frontier.forEach((id, i) => {
       const n = g.nodes.get(id);
+      const parents = found[i];
       if (n.source === 'theses') n.upExpanded = true;
-      const parents = [];
-      const has = (pid, name) => parents.some(p => p.id === pid || (name && normName(p.name) === normName(name)));
-      for (const t of n.theses || []) {
-        for (const d of t.directeurs) {
-          if (d.id && !has(d.id)) parents.push({ id: d.id, name: api.fullName(d), data: nodeFromRef(d), kind: 'theses' });
-        }
-      }
-      for (const m of manualAdvisors(id)) {
-        if (has(m.id)) continue;
-        const data = m.id.startsWith('wd:') ? { name: m.name, source: 'wikidata', wikidata: m.id.slice(3), loaded: true } : nodeFromRef(m);
-        parents.push({ id: m.id, name: m.name || api.fullName(m), data, kind: 'manual' });
-      }
-      if (!parents.length) { roots.push(id); continue; }
+      if (!parents.length) { roots.push(id); return; }
       for (const p of parents) {
         const fresh = !g.nodes.has(p.id);
         g.upsert(p.id, p.data);
         if (fresh) { g.setGen(p.id, n.gen - 1); next.push(p.id); }
-        g.link(p.id, id, p.kind);
+        g.link(p.id, id, p.kind, p.meta);
       }
-    }
+    });
     await Promise.all(next.filter(id => g.nodes.get(id).source === 'theses').map(id => loadPerson(g, id).catch(() => null)));
     report?.(`Ancêtres : ${g.nodes.size} personnes`);
     frontier = next;
   }
   return roots;
+}
+
+// Encadrants d'un nœud : theses.fr (directeurs et co-directeurs), archives citées,
+// ajouts à la main, puis, si rien n'est connu, le Sudoc (thèses antérieures à 1985).
+async function parentsOf(g, id) {
+  const n = g.nodes.get(id);
+  const parents = [];
+  const has = (pid, name) => parents.some(p => p.id === pid || (name && normName(p.name) === normName(name)));
+  for (const t of n.theses || []) {
+    for (const d of t.directeurs) {
+      if (d.id && !has(d.id)) parents.push({ id: d.id, name: api.fullName(d), data: nodeFromRef(d), kind: 'theses' });
+    }
+  }
+  for (const a of await archiveLinks(id, 'eleve')) {
+    if (has(a.encadrant, a.encadrantNom)) continue;
+    parents.push({ id: a.encadrant, name: a.encadrantNom, data: refData(a.encadrant, a.encadrantNom), kind: 'archives', meta: a });
+  }
+  for (const m of manualAdvisors(id)) {
+    if (has(m.id)) continue;
+    const data = m.id.startsWith('wd:') ? { name: m.name, source: 'wikidata', wikidata: m.id.slice(3), loaded: true } : nodeFromRef(m);
+    parents.push({ id: m.id, name: m.name || api.fullName(m), data, kind: 'manual' });
+  }
+  if (isPpnId(id) && !n.sudocUp && !parents.some(p => p.kind === 'theses')) {
+    n.sudocUp = true;
+    const theses = await api.sudocOwnTheses(id).catch(() => []);
+    const main = theses.find(t => t.directeurs.length) || theses[0];
+    if (main && (!n.thesis || n.thesis.external)) n.thesis = sudocThesis(main);
+    if (theses.length && !(n.theses || []).length) n.sudocTheses = theses.map(sudocThesis);
+    for (const t of theses) {
+      for (const d of t.directeurs) {
+        const name = `${d.prenom} ${d.nom}`.trim();
+        const pid = d.ppn && isPpnId(d.ppn) ? d.ppn : 'sudoc:' + normName(name).replace(/ /g, '-');
+        if (pid === id || has(pid, name)) continue;
+        parents.push({ id: pid, name, data: { ...nodeFromRef({ id: pid, nom: d.nom, prenom: d.prenom }), hasIdref: isPpnId(pid), ...(isPpnId(pid) ? {} : { source: 'sudoc', loaded: true }) }, kind: 'sudoc', meta: { sudoc: t.ppn } });
+      }
+    }
+  }
+  return parents;
+}
+
+const sudocThesis = t => ({
+  id: null, sudoc: t.ppn, titre: t.titre, year: t.year, date: t.year ? String(t.year) : '',
+  etab: t.etab, discipline: t.discipline, type: t.type, directeurs: [], auteurs: [], external: 'Sudoc',
+});
+function refData(id, name) {
+  if (id.startsWith('wd:')) return { name, source: 'wikidata', wikidata: id.slice(3), loaded: true };
+  const [prenom, ...rest] = name.split(' ');
+  return { ...nodeFromRef({ id, nom: rest.join(' '), prenom }), name, hasIdref: isPpnId(id) };
+}
+// Liens relevés dans les archives (data/archives.json) où `id` est l'élève ou l'encadrant.
+async function archiveLinks(id, side) {
+  const a = await api.archives();
+  return (a.liens || []).filter(l => l[side] === id).map(l => ({ ...l, src: a.sources?.[l.source] || null }));
 }
 
 // Encadrants déclarés sur Wikidata pour les nœuds `ids` (requêtes groupées).
@@ -363,11 +407,18 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
     dedupeGraph(g);
     return g;
   }
-  const root = await loadPerson(g, rootId);
+  let root = await loadPerson(g, rootId);
   if (!root && !viaWikidata && /^\d{8}[\dX]$/i.test(rootId)) {
     // identifiant IdRef sans thèse sur theses.fr : on tente la fiche Wikidata correspondante
     const m = await api.findWikidata({ id: rootId, hasIdref: true }).catch(() => null);
     if (m) return build('wd:' + m.qid, { up, down, wikidata, mgp, onProgress });
+  }
+  if (!root && isPpnId(rootId)) {
+    // personne connue seulement du Sudoc (thèse ou doctorants antérieurs à 1985)
+    const [nm, refs] = await Promise.all([api.idrefName(rootId).catch(() => null), api.idrefReferences(rootId)]);
+    if (nm && (refs.aut.length || refs.ths.length)) {
+      root = g.upsert(rootId, { nom: nm.nom, prenom: nm.prenom, name: `${nm.prenom} ${nm.nom}`.trim(), hasIdref: true, source: 'theses', loaded: true });
+    }
   }
   if (!root) throw new api.ApiError('Personne introuvable sur theses.fr.', 'notfound');
   g.rootId = root.id;
@@ -438,6 +489,13 @@ async function extendWithWikidata(g, id, maxDepth = Infinity) {
 export const MAX_DESCENDANTS = 2500;
 const isPpn = id => /^\d{8}[\dX]$/i.test(id);
 
+const titleKey = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// Une personne a pu diriger des thèses avant 1985 si sa propre thèse (ou sa première activité connue) est ancienne.
+function mayHaveOldStudents(n) {
+  const y = n.thesis?.year || firstKnownYear(n);
+  return !y || y < 1990;
+}
+
 export async function addDescendants(g, id, depth = Infinity, report) {
   let frontier = [id];
   let added = 0;
@@ -482,6 +540,34 @@ export async function addDescendants(g, id, depth = Infinity, report) {
         }
       }
     }
+    // thèses antérieures à theses.fr (Sudoc) et liens relevés dans les archives
+    await Promise.all(frontier.map(async pid => {
+      const n = g.nodes.get(pid);
+      if (!n) return;
+      const extra = [];
+      for (const a of await archiveLinks(pid, 'encadrant')) {
+        extra.push({ id: a.eleve, data: { ...refData(a.eleve, a.eleveNom), thesis: { id: null, titre: a.these || '', year: a.annee, date: a.annee ? String(a.annee) : '', etab: '', directeurs: [], auteurs: [], external: 'Archives' } }, kind: 'archives', meta: a });
+      }
+      if (isPpn(pid) && mayHaveOldStudents(n)) {
+        const known = new Set((n.directed || []).map(t => titleKey(t.titre)));
+        for (const r of await api.sudocDirectedTheses(pid, known).catch(() => [])) {
+          const au = r.auteurs[0];
+          const name = `${au.prenom} ${au.nom}`.trim();
+          const cid = au.ppn && isPpn(au.ppn) ? au.ppn : 'sudoc:' + normName(name).replace(/ /g, '-');
+          extra.push({ id: cid, data: { ...nodeFromRef({ id: cid, nom: au.nom, prenom: au.prenom }), name, hasIdref: isPpn(cid), thesis: sudocThesis(r), ...(isPpn(cid) ? {} : { source: 'sudoc', loaded: true }) }, kind: 'sudoc', meta: { sudoc: r.ppn } });
+        }
+      }
+      for (const c of extra) {
+        if (c.id === pid || g.edges.has(pid + '>' + c.id)) continue;
+        const cur = g.nodes.get(c.id);
+        if (!cur && added >= MAX_DESCENDANTS) { g.truncated = true; continue; }
+        if (cur?.thesis) delete c.data.thesis;
+        g.upsert(c.id, c.data);
+        if (!cur) { g.setGen(c.id, n.gen + 1); next.push(c.id); added++; }
+        g.link(pid, c.id, c.kind, c.meta);
+      }
+      n.expanded = true;
+    }));
     report?.(`Descendance : génération ${d}, ${g.nodes.size} personnes`);
     frontier = next;
   }
@@ -676,7 +762,7 @@ export function mergeGroup(graphs) {
         for (const [k, v] of Object.entries(data)) if (k !== 'id' && (to[k] === undefined || to[k] === null || to[k] === '')) to[k] = v;
       } else g.upsert(cid, { ...data, id: cid });
     }
-    for (const e of src.edges.values()) { const f = idOf(e.from), t = idOf(e.to); if (f !== t) g.link(f, t, e.kind); }
+    for (const e of src.edges.values()) { const f = idOf(e.from), t = idOf(e.to); if (f !== t) g.link(f, t, e.kind, e.meta); }
   });
   const members = [...new Set(graphs.map((x, gi) => U(gi, x.rootId)))];
   g.focus = members;
@@ -822,7 +908,7 @@ export function dedupeGraph(g) {
       if (e.from !== id && e.to !== id) continue;
       g.edges.delete(k);
       const f = e.from === id ? c : e.from, t = e.to === id ? c : e.to;
-      if (f !== t) g.link(f, t, e.kind);
+      if (f !== t) g.link(f, t, e.kind, e.meta);
     }
     g.nodes.delete(id);
     merged++;

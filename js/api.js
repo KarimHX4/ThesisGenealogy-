@@ -559,3 +559,135 @@ export async function wikidataFame(qids) {
   for (const f of out.values()) f.awards.sort((x, y) => rank.get(x.qid) - rank.get(y.qid));
   return out;
 }
+
+// ---------- Sudoc / IdRef : thèses antérieures à theses.fr (avant 1985, thèses d'État, 3e cycle) ----------
+// Le service « references » d'IdRef liste les notices Sudoc liées à une personne avec son rôle
+// (auteur, directeur de thèse…) ; la notice Sudoc (UNIMARC) donne la thèse (zone 328) et ses
+// directeurs (zones 70X, code de fonction 727). Les deux services acceptent CORS.
+const IDREF_REFS = 'https://www.idref.fr/services/references/';
+const SUDOC = 'https://www.sudoc.fr/';
+const limitAbes = limiter(4);
+const YEAR_RE = /\b(1[5-9]\d\d|20\d\d)\b/;
+const ppnRe = /^\d{8}[\dX]$/i;
+
+async function getText(url) {
+  if (MOCK) return MOCK(url);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal });
+    return r.ok ? r.text() : null;
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
+const citTitle = c => (c || '').split(' / ')[0].trim();
+const citYear = c => { const m = (c || '').match(/(1[5-9]\d\d|20\d\d)(?!.*\b(1[5-9]\d\d|20\d\d)\b)/); return m ? +m[1] : null; };
+// Notice qui ressemble à une thèse (document non publié, atelier de reproduction, mention de direction)
+const THESIS_HINT = /sous la dir|dirig[ée]+ par|\[dir|directeur de th|th[èe]se|atelier national de reproduction|\[s\.\s?n\.\]|\[éditeur inconnu\]|\/\s+,\s/i;
+const DIRECTION_HINT = /sous la dir|dirig[ée]+ par|\[dir|directeur de th|direction/i;
+
+// Notices Sudoc d'une personne, réduites à ce qui sert ici (mise en cache 7 jours).
+export function idrefReferences(ppn) {
+  if (!ppnRe.test(ppn)) return Promise.resolve({ aut: [], ths: [] });
+  return memo('refs:' + ppn, () => cachedJSON('refs:' + ppn, () => limitAbes(async () => {
+    const txt = await getText(IDREF_REFS + ppn + '.json');
+    if (!txt) throw new Error('IdRef indisponible'); // pas mis en cache
+    let j; try { j = JSON.parse(txt); } catch { return { aut: [], ths: [] }; }
+    const roles = [].concat(j?.sudoc?.result?.role || []);
+    const pick = code => roles.filter(r => r.marc21Code === code).flatMap(r => [].concat(r.doc || []))
+      .filter(d => d.referentiel === 'sudoc' && d.ppn).map(d => ({ ppn: d.ppn, c: d.citation || '' }));
+    return {
+      aut: pick('aut').filter(d => THESIS_HINT.test(d.c)),
+      ths: pick('ths').filter(d => !/pr[ée]sident du jury|rapporteur/i.test(d.c)),
+    };
+  }))).catch(() => ({ aut: [], ths: [] }));
+}
+
+function parseSudoc(xml, ppn) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const fields = tag => [...doc.querySelectorAll(`datafield[tag="${tag}"]`)];
+  const sub = (d, c) => d ? [...d.querySelectorAll(`subfield[code="${c}"]`)].map(x => x.textContent.trim()) : [];
+  const f328 = fields('328')[0];
+  const people = [];
+  for (const tag of ['700', '701', '702']) {
+    for (const d of fields(tag)) {
+      people.push({ ppn: sub(d, '3')[0] || null, nom: prettyName(sub(d, 'a')[0] || ''), prenom: prettyName(sub(d, 'b')[0] || ''), roles: sub(d, '4') });
+    }
+  }
+  const yearSrc = [sub(f328, 'd')[0], sub(fields('210')[0], 'd')[0], sub(fields('214')[0], 'd')[0], (sub(fields('100')[0], 'a')[0] || '').slice(9, 13)];
+  const year = yearSrc.map(s => (s || '').match(YEAR_RE)?.[1]).find(Boolean);
+  return {
+    ppn,
+    titre: sub(fields('200')[0], 'a')[0] || '',
+    these: !!f328,
+    type: sub(f328, 'b')[0] || '',
+    discipline: sub(f328, 'c')[0] || '',
+    etab: sub(f328, 'e')[0] || '',
+    year: year ? +year : null,
+    auteurs: people.filter(p => p.roles.includes('070')),
+    directeurs: people.filter(p => p.roles.includes('727')),
+  };
+}
+
+// Notice Sudoc (mise en cache 7 jours).
+export function sudocRecord(ppn) {
+  return memo('sudoc:' + ppn, () => cachedJSON('sudoc:' + ppn, () => limitAbes(async () => {
+    const xml = await getText(SUDOC + ppn + '.xml');
+    return xml ? parseSudoc(xml, ppn) : null;
+  }))).catch(() => null);
+}
+
+// Thèses d'une personne connues du Sudoc (avec leurs directeurs quand la notice les nomme).
+export async function sudocOwnTheses(ppn) {
+  const { aut } = await idrefReferences(ppn);
+  const cands = [...aut].sort((a, b) => (DIRECTION_HINT.test(b.c) - DIRECTION_HINT.test(a.c)) || ((citYear(a.c) || 9999) - (citYear(b.c) || 9999))).slice(0, 6);
+  const recs = (await Promise.all(cands.map(d => sudocRecord(d.ppn)))).filter(r => r?.these && r.auteurs.some(a => a.ppn === ppn));
+  // une même thèse peut avoir plusieurs notices (original, reproduction) : on regroupe par titre
+  const byTitle = new Map();
+  for (const r of recs) {
+    const k = norm(r.titre).replace(/[^a-z0-9]+/g, ' ').trim();
+    const cur = byTitle.get(k);
+    if (!cur || (!cur.directeurs.length && r.directeurs.length)) byTitle.set(k, r);
+  }
+  return [...byTitle.values()].sort((a, b) => (a.year || 9999) - (b.year || 9999));
+}
+
+// Thèses dirigées par une personne d'après le Sudoc. `knownTitles` : titres déjà connus (theses.fr).
+export async function sudocDirectedTheses(ppn, knownTitles = new Set(), max = 40) {
+  const { ths } = await idrefReferences(ppn);
+  const key = t => norm(t).replace(/[^a-z0-9]+/g, ' ').trim();
+  const groups = new Map();
+  for (const d of ths) {
+    const k = key(citTitle(d.c));
+    if (!k || knownTitles.has(k)) continue;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(d);
+  }
+  const out = [];
+  await Promise.all([...groups.values()].slice(0, max).map(async list => {
+    for (const d of list.slice(0, 2)) {
+      const r = await sudocRecord(d.ppn);
+      if (r && r.directeurs.some(x => x.ppn === ppn) && r.auteurs.length) { out.push(r); return; }
+    }
+  }));
+  return out.sort((a, b) => (a.year || 9999) - (b.year || 9999));
+}
+
+// Nom d'une personne d'après sa notice IdRef.
+export function idrefName(ppn) {
+  return memo('idn:' + ppn, async () => {
+    const data = await jsonp(`${IDREF_SOLR}?q=${encodeURIComponent('ppn_z:' + ppn)}&fl=ppn_z,affcourt_z,nom_s,prenom_s&rows=1&wt=json`).catch(() => null);
+    const d = data?.response?.docs?.[0];
+    if (!d) return null;
+    const [nom, rest = ''] = (d.affcourt_z || '').split(',');
+    return { nom: (nom || '').trim(), prenom: rest.replace(/\(.*$/, '').trim(), label: d.affcourt_z || '' };
+  });
+}
+
+// ---------- Archives : liens d'encadrement relevés à la main dans des documents d'archives ----------
+// (notices de titres et travaux, hommages publiés par les observatoires…), chacun avec sa source.
+export function archives() {
+  return memo('archives', async () => {
+    try { return await (await fetch('data/archives.json?v=45')).json(); } catch { return { sources: {}, liens: [] }; }
+  });
+}

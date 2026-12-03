@@ -1,6 +1,6 @@
-import * as api from './api.js?v=44';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=44';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=44';
+import * as api from './api.js?v=45';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=45';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=45';
 
 {
 const $ = s => document.querySelector(s);
@@ -61,7 +61,7 @@ function discKey(d) {
   if (/lettre|litter|histoire|philo|linguist|langue|sociolog|anthropo|psycho|geograph|art|musi|archeo|education|information et communication|etudes|civilisation|sciences humaines|sciences sociales|ethnolog|demograph|cinema|theatre|patrimoine/.test(s)) return 'let';
   return 'sci';
 }
-const SOURCE_LABEL = { theses: 'theses.fr', wikidata: 'Wikidata', datacite: 'DataCite', mgp: 'Math. Genealogy' };
+const SOURCE_LABEL = { theses: 'theses.fr', wikidata: 'Wikidata', datacite: 'DataCite', mgp: 'Math. Genealogy', sudoc: 'Sudoc' };
 const discColor = (n) => n.source !== 'theses' ? 'var(--d-autre)' : `var(--d-${discKey(n.thesis?.discipline)})`;
 
 // ---------- mesure et coupe des textes ----------
@@ -99,6 +99,7 @@ function metaLine(n) {
   if (n.source !== 'theses') return [n.thesis?.year, shortEtab(n.thesis?.etab), SOURCE_LABEL[n.source]].filter(Boolean).join(' · ');
   const t = n.thesis;
   if (!t) return n.loaded ? 'Thèse hors theses.fr' : '';
+  if (t.external === 'Sudoc') return [t.year, shortEtab(t.etab), 'Sudoc'].filter(Boolean).join(' · ');
   if (t.enCours) return [`En thèse depuis ${t.year || '?'}`, shortEtab(t.etab)].filter(Boolean).join(' · ');
   return [t.year, shortEtab(t.etab)].filter(Boolean).join(' · ');
 }
@@ -498,11 +499,12 @@ function renderPanel() {
 ${t.discipline ? `<dt>Discipline</dt><dd>${esc(t.discipline)}</dd>` : ''}
 ${t.date ? `<dt>${t.enCours ? 'Inscription' : 'Soutenance'}</dt><dd>${esc(t.date)}${t.enCours ? ' (pas encore soutenue)' : ''}</dd>` : ''}
 ${t.etab ? `<dt>Établissement</dt><dd>${esc(t.etab)}</dd>` : ''}
+${t.type && t.external === 'Sudoc' ? `<dt>Diplôme</dt><dd>${esc(t.type)}</dd>` : ''}
 </dl>`;
-    const others = (n.theses || []).filter(x => x !== t && x.id !== t.id);
+    const others = [...(n.theses || []), ...(n.sudocTheses || [])].filter(x => x !== t && (x.id ? x.id !== t.id : x.sudoc !== t.sudoc));
     if (others.length) html += `<h4>Autres thèses</h4><ul>${others.map(o => `<li>${esc(o.titre)} <small>(${esc(o.year || '')})</small></li>`).join('')}</ul>`;
   } else if (n.source === 'theses' && n.loaded) {
-    html += `<p class="sub">Pas de thèse de cette personne dans theses.fr (soutenue avant 1985 ou hors de France, le plus souvent).</p>`;
+    html += `<p class="sub">Pas de thèse de cette personne dans theses.fr${n.sudocUp ? ' ni dans le Sudoc' : ''} (soutenue avant 1985 ou hors de France, le plus souvent).</p>`;
   } else if (n.source === 'theses') {
     html += `<p class="sub"><span class="spin" style="display:inline-block;vertical-align:-2px"></span> Chargement de la fiche…</p>`;
   }
@@ -517,6 +519,9 @@ ${t.etab ? `<dt>Établissement</dt><dd>${esc(t.etab)}</dd>` : ''}
       if (k === 'wikidata' || k === 'probable') return ' <small class="tag">Wikidata</small>';
       if (k === 'datacite') return ' <small class="tag">DataCite</small>';
       if (k === 'mgp') return ' <small class="tag">Math. Genealogy</small>';
+      const meta = g.edges.get(a.id + '>' + n.id)?.meta;
+      if (k === 'sudoc') return ` <small class="tag">Sudoc</small>${meta?.sudoc ? ` <a class="plink" href="https://www.sudoc.fr/${esc(meta.sudoc)}" target="_blank" rel="noopener">notice</a>` : ''}`;
+      if (k === 'archives') return ` <small class="tag">Archives</small>${meta?.role === 'co-encadrement' ? ' <small>(co-encadrement)</small>' : ''}`;
       return '';
     };
     html += `<h4>Encadrement de la thèse</h4><ul>${advisors.map(a => `<li>${personButton(a.id, a.name)}${kindTag(a)}</li>`).join('')}
@@ -526,6 +531,10 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
     html += `<div class="addenc"><button type="button" class="plink" data-act="addenc">+ Ajouter un encadrant ou une encadrante</button>
 <div class="addenc-form" hidden><label for="enc-in" class="sr-only">Encadrant à ajouter</label><input id="enc-in" type="search" placeholder="Prénom et nom de l'encadrant" autocomplete="off"><ul id="enc-s" class="suggest" role="listbox" hidden></ul>
 <p class="sub">Pour un co-encadrant absent de theses.fr. L'ajout est gardé dans ce navigateur.</p></div></div>`;
+  }
+  const arch = advisors.map(a => g.edges.get(a.id + '>' + n.id)).filter(e => e?.kind === 'archives' && e.meta);
+  if (arch.length) {
+    html += `<p class="srcnote">${arch.map(e => `<b>${esc(e.meta.encadrantNom)}</b>${e.meta.these ? ` — ${esc(e.meta.these)}${e.meta.annee ? ` (${e.meta.annee})` : ''}` : ''}. Source : ${e.meta.src?.url ? `<a href="${esc(e.meta.src.url)}" target="_blank" rel="noopener">${esc(e.meta.src.titre)}</a>` : esc(e.meta.src?.titre || e.meta.source)}`).join('<br>')}</p>`;
   }
   if (n.extThesis && advisors.some(a => g.edges.get(a.id + '>' + n.id)?.kind === 'datacite')) {
     html += `<p class="warn">Thèse retrouvée dans DataCite d'après le nom (thèse unique, année cohérente). Vérifiez la notice : <a href="https://doi.org/${esc(n.extThesis.doi)}" target="_blank" rel="noopener">${esc(n.extThesis.doi)}</a>${n.extThesis.publisher ? ` (${esc(n.extThesis.publisher)})` : ''}.</p>`;
@@ -564,10 +573,12 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   if (acts.length) html += `<div class="actions">${acts.join('')}</div>`;
 
   const links = [];
-  if (n.source === 'theses' && !n.id.startsWith('these:')) links.push(`<a href="https://theses.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">Fiche theses.fr</a>`);
+  const onThesesFr = !(n.loaded && !(n.theses || []).length && !(n.directed || []).length);
+  if (n.source === 'theses' && !n.id.startsWith('these:') && onThesesFr) links.push(`<a href="https://theses.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">Fiche theses.fr</a>`);
   if (t?.id) links.push(`<a href="https://theses.fr/${encodeURIComponent(t.id)}" target="_blank" rel="noopener">La thèse</a>`);
   if (n.hasIdref) links.push(`<a href="https://www.idref.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">IdRef</a>`);
   if (n.wikidata) links.push(`<a href="https://www.wikidata.org/wiki/${encodeURIComponent(n.wikidata)}" target="_blank" rel="noopener">Wikidata</a>`);
+  if (t?.sudoc) links.push(`<a href="https://www.sudoc.fr/${esc(t.sudoc)}" target="_blank" rel="noopener">Notice Sudoc de la thèse</a>`);
   if (t?.doi) links.push(`<a href="https://doi.org/${esc(t.doi)}" target="_blank" rel="noopener">Thèse (DOI)</a>`);
   if (n.orcid) links.push(`<a href="https://orcid.org/${esc(n.orcid)}" target="_blank" rel="noopener">ORCID</a>`);
   if (n.mgp) links.push(`<a href="https://www.mathgenealogy.org/id.php?id=${encodeURIComponent(n.mgp)}" target="_blank" rel="noopener">Mathematics Genealogy</a>`);
