@@ -1,6 +1,6 @@
-import * as api from './api.js?v=30';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=30';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=30';
+import * as api from './api.js?v=31';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=31';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=31';
 
 {
 const $ = s => document.querySelector(s);
@@ -46,6 +46,8 @@ const ORG = {
     hp: 'etab', hn: 'etabn', intro: "Cherchez une université, une école ou un grand établissement : la page rassemble les thèses qui y ont été soutenues et regroupe docteurs et doctorants par lignée de direction.", title: "Toutes les lignées d'un établissement" },
 };
 const isOrg = () => state.mode !== 'person';
+// « de Isaac » → « d'Isaac »
+const de = name => (/^[aeiouyhâàéèêîïôöüAEIOUYHÂÀÉÈÊÎÏÔÖÜ]/.test(String(name || '').trim()) ? "d'" : 'de ') + name;
 
 // ---------- couleurs d'épitoge ----------
 function discKey(d) {
@@ -434,7 +436,7 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   }
 
   const acts = [];
-  if ((n.source === 'theses' || n.id.startsWith('wd:')) && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre de ${esc(n.name)}</button>`);
+  if ((n.source === 'theses' || n.id.startsWith('wd:')) && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre ${esc(de(n.name))}</button>`);
   if (n.source === 'theses' && !n.expanded && (n.nbDoctorants || !n.loaded) && students.length < (n.nbDoctorants || 1)) acts.push(`<button type="button" class="btn" data-act="down">Afficher ses doctorants${n.nbDoctorants ? ` (${n.nbDoctorants})` : ''}</button>`);
   if (!n.upExpanded && state.graphKind !== 'lab') {
     acts.push(`<button type="button" class="btn" data-act="up1">Afficher ses encadrants de thèse</button>`);
@@ -581,7 +583,7 @@ function summarizePerson() {
     parts.push(`ancêtre le plus lointain : ${oldest.name}${when ? ' (' + when + ')' : ''}`);
   }
   if (g.truncated) parts.push(`descendance limitée aux ${nbDesc} premières personnes`);
-  els.summary.innerHTML = `<h2>Lignée de ${esc(root.name)}</h2><p>${esc(parts.join(' · '))}</p>`;
+  els.summary.innerHTML = `<h2>Lignée ${esc(de(root.name))}</h2><p>${esc(parts.join(' · '))}</p>`;
   document.title = `${root.name} · Généalogie de thèse`;
 }
 
@@ -717,7 +719,7 @@ function renderLab(filter = '') {
   const limit = state.labLimit || 40;
   const lignees = shown.slice(0, limit).map((r, i) => `<details class="lignee"${i < 3 && !f ? ' open' : ''}${f ? ' open' : ''}>
 <summary><b>${esc(r.name)}</b><span>${descCount.get(r.id)} descendant${descCount.get(r.id) > 1 ? 's' : ''} ${O.in}</span></summary>
-<div class="tree"><button type="button" data-p="${esc(r.id)}" class="plink">Voir l'arbre complet de ${esc(r.name)}</button>${treeHtml(r.id, new Set([r.id]))}</div></details>`).join('');
+<div class="tree"><button type="button" data-p="${esc(r.id)}" class="plink">Voir l'arbre complet ${esc(de(r.name))}</button>${treeHtml(r.id, new Set([r.id]))}</div></details>`).join('');
 
   // doctorants actuels (thèses en préparation)
   const current = theses.filter(t => /cours/i.test(t.status || ''))
@@ -1071,7 +1073,7 @@ async function showKin(idA, idB) {
       const oa = oldest(gA), ob = oldest(gB);
       state.graph = null;
       els.empty.hidden = false;
-      els.empty.innerHTML = `<div><h2>Aucun ancêtre commun trouvé</h2><p>Les lignées connues de ${esc(A.name)} (jusqu'à ${esc(oa.name)}) et de ${esc(B.name)} (jusqu'à ${esc(ob.name)}) ne se rejoignent pas dans theses.fr${els.wd.checked ? ' ni dans Wikidata' : ''}. Elles se croisent peut-être plus haut, dans des thèses non recensées.</p></div>`;
+      els.empty.innerHTML = `<div><h2>Aucun ancêtre commun trouvé</h2><p>Les lignées connues de ${esc(A.name)} (jusqu'à ${esc(oa.name)}) et de ${esc(B.name)} (jusqu'à ${esc(ob.name)}) ne se rejoignent pas dans theses.fr${els.wd.checked ? ' ni dans les autres sources' : ''}. Elles se croisent peut-être plus haut, dans des thèses non recensées.</p></div>`;
       els.summary.innerHTML = `<div class="kinbox"><h2>${esc(A.name)} et ${esc(B.name)}</h2><p>Pas de lien de thèse trouvé.</p></div>`;
       return;
     }
@@ -1079,14 +1081,14 @@ async function showKin(idA, idB) {
     render(true);
     const L = kinshipLabel(k.d1, k.d2);
     let head;
-    if (L.direct && Math.max(k.d1, k.d2) === 1) head = L.direct === 'A' ? `${A.name} a dirigé la thèse de ${B.name}` : `${B.name} a dirigé la thèse de ${A.name}`;
-    else if (L.direct === 'A') head = `${A.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} de ${B.name}`;
-    else if (L.direct === 'B') head = `${B.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} de ${A.name}`;
+    if (L.direct && Math.max(k.d1, k.d2) === 1) head = L.direct === 'A' ? `${A.name} a dirigé la thèse ${de(B.name)}` : `${B.name} a dirigé la thèse ${de(A.name)}`;
+    else if (L.direct === 'A') head = `${A.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} ${de(B.name)}`;
+    else if (L.direct === 'B') head = `${B.name} est ${/^[aeiou]/i.test(L.short) ? "l'" : 'le '}${L.short} ${de(A.name)}`;
     else head = `${A.name} et ${B.name} sont ${L.short}`;
     const ca = k.ancestors.filter(n => n.id !== A.id && n.id !== B.id);
     const caTxt = ca.length ? ca.map(n => `<b>${esc(n.name)}</b>${n.thesis?.year ? ` (thèse ${n.thesis.year})` : n.born ? ` (${n.born}–${n.died || ''})` : ''}`).join(' et ') : '';
     els.summary.innerHTML = `<div class="kinbox"><h2>${esc(head)}</h2>
-<p>${L.direct ? `${esc(L.direct === 'A' ? B.name : A.name)} descend de ${esc(L.direct === 'A' ? A.name : B.name)} en ${Math.max(k.d1, k.d2)} génération${Math.max(k.d1, k.d2) > 1 ? 's' : ''} de thèse.`
+<p>${L.direct ? `${esc(L.direct === 'A' ? B.name : A.name)} descend ${esc(de(L.direct === 'A' ? A.name : B.name))} en ${Math.max(k.d1, k.d2)} génération${Math.max(k.d1, k.d2) > 1 ? 's' : ''} de thèse.`
   : `Ancêtre${ca.length > 1 ? 's' : ''} commun${ca.length > 1 ? 's' : ''} le${ca.length > 1 ? 's' : ''} plus proche${ca.length > 1 ? 's' : ''} : ${caTxt}. ${esc(A.name)} en descend en ${k.d1} génération${k.d1 > 1 ? 's' : ''}, ${esc(B.name)} en ${k.d2} génération${k.d2 > 1 ? 's' : ''}.`}${L.note ? ' ' + esc(L.note) : ''}</p></div>`;
   } catch (err) {
     if (seq !== state.seq) return;
