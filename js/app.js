@@ -1,6 +1,6 @@
-import * as api from './api.js?v=36';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=36';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=36';
+import * as api from './api.js?v=37';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=37';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=37';
 
 {
 const $ = s => document.querySelector(s);
@@ -103,6 +103,70 @@ function metaLine(n) {
   return [t.year, shortEtab(t.etab)].filter(Boolean).join(' · ');
 }
 
+// ---------- grands noms (prix, objets scientifiques à leur nom) et mises en valeur manuelles ----------
+const HL_KEY = 'tg-highlight', STARS_KEY = 'tg-stars-v1';
+const readJSON = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* indisponible */ } };
+state.hl = readJSON(HL_KEY, false);
+state.fame = new Map();        // qid -> { awards, eponyms, examples }
+state.fameAsked = new Set();
+state.stars = new Set(readJSON(STARS_KEY, []));
+const starKey = n => (n.wikidata ? 'wd:' + n.wikidata : n.id);
+function fameOf(n) { return n.wikidata ? state.fame.get(n.wikidata) : null; }
+function starOf(n) {
+  if (!state.hl) return null;
+  if (state.stars.has(starKey(n)) || state.stars.has(n.id)) return { manual: true, badge: '★', why: 'Mis en valeur à la main' };
+  const f = fameOf(n);
+  if (!f || (!f.awards.length && !f.eponyms)) return null;
+  const why = [f.awards.map(a => a.label + (a.year ? ` (${a.year})` : '')).join(', '), f.eponyms ? `${f.eponyms} objet${f.eponyms > 1 ? 's' : ''} scientifique${f.eponyms > 1 ? 's' : ''} à son nom` : ''].filter(Boolean).join(' · ');
+  return { manual: false, badge: f.awards[0]?.short || '★', why };
+}
+let fameBusy = false;
+async function loadFame() {
+  const g = state.graph;
+  if (!g || fameBusy) return;
+  const nodes = [...g.nodes.values()];
+  const missingQ = nodes.filter(n => !n.wikidata && /^\d{8}[\dX]$/i.test(n.id) && !state.fameAsked.has('idref:' + n.id));
+  const todo = () => [...new Set(nodes.map(n => n.wikidata).filter(q => q && !state.fame.has(q) && !state.fameAsked.has(q)))];
+  if (!missingQ.length && !todo().length) return;
+  fameBusy = true;
+  try {
+    if (missingQ.length) {
+      missingQ.forEach(n => state.fameAsked.add('idref:' + n.id));
+      const m = await api.qidsForIdrefs(missingQ.map(n => n.id));
+      for (const n of missingQ) if (m.has(n.id)) n.wikidata = m.get(n.id);
+    }
+    const qs = todo();
+    if (qs.length) {
+      status(`Recherche des grands noms (${qs.length} personnes)…`, true);
+      qs.forEach(q => state.fameAsked.add(q));
+      const res = await api.wikidataFame(qs);
+      for (const [q, f] of res) state.fame.set(q, f);
+      status('');
+    }
+  } catch { status(''); }
+  fameBusy = false;
+  if (state.graph === g && state.hl) {
+    render(false);
+    if (state.selected) renderPanel();
+  }
+}
+function setHighlight(on) {
+  state.hl = on;
+  writeJSON(HL_KEY, on);
+  const box = $('#hl'); if (box) box.checked = on;
+  document.querySelectorAll('.hl-legend').forEach(el => { el.hidden = !on; });
+  if (state.graph) render(false);
+  if (state.selected) renderPanel();
+}
+function toggleStar(n) {
+  const k = starKey(n);
+  if (state.stars.has(k) || state.stars.has(n.id)) { state.stars.delete(k); state.stars.delete(n.id); }
+  else state.stars.add(k);
+  writeJSON(STARS_KEY, [...state.stars]);
+  if (!state.hl) setHighlight(true); else { render(false); renderPanel(); }
+}
+
 // ---------- statut ----------
 let statusTimer;
 function status(msg, busy = false, ttl = 0) {
@@ -141,10 +205,12 @@ function render(fit = false) {
 
   const nSvg = nodes.map(n => {
     const p = P.get(n.id);
-    const cls = ['node', n.source !== 'theses' ? 'wikidata' : '', n.id === g.rootId || g.focus?.includes(n.id) ? 'focus' : '', n.id === state.selected ? 'sel' : ''].join(' ');
+    const star = starOf(n);
+    const cls = ['node', n.source !== 'theses' ? 'wikidata' : '', n.id === g.rootId || g.focus?.includes(n.id) ? 'focus' : '', n.id === state.selected ? 'sel' : '', star ? (star.manual ? 'mstar' : 'star') : ''].join(' ');
     const badge = n.nbDoctorants ? `${n.nbDoctorants} doct.` : '';
     const enCours = n.thesis?.enCours;
-    const nameMax = NODE_W - 42;
+    const starW = star ? (ctx.font = '700 10.5px "Instrument Sans", sans-serif', Math.ceil(ctx.measureText(star.badge).width) + 14) : 0;
+    const nameMax = NODE_W - 42 - (star ? starW + 6 : 0);
     const metaMax = NODE_W - 30 - (badge ? 56 : 0);
     const label = `${n.name}${n.thesis?.year ? (enCours ? ', en thèse depuis ' : ', thèse ') + n.thesis.year : ''}`;
     return `<g class="${cls}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(label)}" transform="translate(${p.x - W2},${p.y - H2})">
@@ -156,10 +222,12 @@ ${enCours
       return `<text class="m" x="15" y="50"><tspan class="enct">${esc(lead)}</tspan>${esc(n.thesis.etab ? rest : '')}</text>`; })()
   : `<text class="m" x="15" y="50">${esc(clip(metaLine(n), metaMax, FONT_M))}</text>`}
 ${badge ? `<text class="b" x="${NODE_W - 12}" y="50" text-anchor="end">${esc(badge)}</text>` : ''}
+${star ? `<g class="starb"><title>${esc(star.why)}</title><rect x="${NODE_W - 10 - starW}" y="11" width="${starW}" height="18" rx="9"/><text x="${NODE_W - 10 - starW / 2}" y="24" text-anchor="middle">${esc(star.badge)}</text></g>` : ''}
 </g>`;
   }).join('');
 
   els.svg.innerHTML = `<g id="vp">${labels}${eSvg}${nSvg}</g>`;
+  if (state.hl) loadFame();
   applyT();
   if (fit) smartFit();
   highlight();
@@ -439,6 +507,11 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
     if (students.length > shown.length) html += `<p class="sub">et ${students.length - shown.length} autres sur l'arbre.</p>`;
   }
 
+  const fame = fameOf(n);
+  if (state.hl && fame && (fame.awards.length || fame.eponyms)) {
+    if (fame.awards.length) html += `<h4>Distinctions</h4><ul>${fame.awards.map(a => `<li>${esc(a.label)}${a.year ? ` (${a.year})` : ''}</li>`).join('')}</ul>`;
+    if (fame.eponyms) html += `<h4>À son nom (${fame.eponyms})</h4><p class="sub">${esc(fame.examples.join(' · '))}${fame.eponyms > fame.examples.length ? '…' : ''}</p>`;
+  }
   const acts = [];
   if ((n.source === 'theses' || n.id.startsWith('wd:')) && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre ${esc(de(n.name))}</button>`);
   if (n.source === 'theses' && !n.expanded && (n.nbDoctorants || !n.loaded) && students.length < (n.nbDoctorants || 1)) acts.push(`<button type="button" class="btn" data-act="down">Afficher ses doctorants${n.nbDoctorants ? ` (${n.nbDoctorants})` : ''}</button>`);
@@ -449,6 +522,8 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   const anchor = n.id === g.rootId || g.focus?.includes(n.id);
   if (!anchor) acts.push(`<button type="button" class="btn danger" data-act="prune">Supprimer cette branche</button>`);
   if (g.nodes.size > 2) acts.push(`<button type="button" class="btn" data-act="keep">Ne garder que sa lignée</button>`);
+  const starred = state.stars.has(starKey(n)) || state.stars.has(n.id);
+  acts.push(`<button type="button" class="btn" data-act="star">${starred ? '☆ Retirer la mise en valeur' : '★ Mettre en valeur'}</button>`);
   if (acts.length) html += `<div class="actions">${acts.join('')}</div>`;
 
   const links = [];
@@ -495,6 +570,7 @@ els.panel.addEventListener('click', async e => {
   }
   const g = state.graph, id = state.selected;
   if (act === 'root') { location.hash = 'p=' + encodeURIComponent(id); return; }
+  if (act === 'star') { toggleStar(g.nodes.get(id)); return; }
   if (act === 'prune' || act === 'keep') {
     const removed = act === 'prune' ? pruneBranch(id) : keepLineage(id);
     if (act === 'prune') closePanel(); else renderPanel();
@@ -1018,6 +1094,9 @@ els.examples.addEventListener('click', e => {
   state.mode === 'person' ? suggestPersons(c.dataset.q, true) : suggestLabs(c.dataset.q);
 });
 
+$('#hl').checked = state.hl;
+document.querySelectorAll('.hl-legend').forEach(el => { el.hidden = !state.hl; });
+$('#hl').addEventListener('change', e => setHighlight(e.target.checked));
 [els.up, els.down, els.wd].forEach(el => el.addEventListener('change', () => {
   if (state.mode === 'person' && state.graphKind === 'person' && state.graph?.rootId) showPerson(state.graph.rootId);
 }));

@@ -475,3 +475,64 @@ export async function wikidataSearchPersons(q, limit = 4) {
   const byId = new Map(infos.map(i => [i.qid, i]));
   return ids.map(id => byId.get(id)).filter(i => i && i.human && i.academic).slice(0, limit);
 }
+
+// ---------- Grands noms : grands prix et objets scientifiques portant leur nom (Wikidata) ----------
+// Prix retenus (identifiants vérifiés), du plus prestigieux au moins prestigieux pour le badge.
+export const AWARDS = [
+  ['Q38104', 'Nobel', 'prix Nobel de physique'], ['Q44585', 'Nobel', 'prix Nobel de chimie'],
+  ['Q80061', 'Nobel', 'prix Nobel de physiologie ou médecine'], ['Q47170', 'Nobel', "prix Nobel d'économie"],
+  ['Q37922', 'Nobel', 'prix Nobel de littérature'], ['Q35637', 'Nobel', 'prix Nobel de la paix'],
+  ['Q28835', 'Fields', 'médaille Fields'], ['Q188184', 'Abel', 'prix Abel'], ['Q185667', 'Turing', 'prix Turing'],
+  ['Q915604', 'Wolf', 'prix Wolf de mathématiques'], ['Q845333', 'Wolf', 'prix Wolf de physique'],
+  ['Q583069', 'Crafoord', 'prix Crafoord'], ['Q57232995', 'Crafoord', 'prix Crafoord en astronomie'], ['Q57233027', 'Crafoord', 'prix Crafoord en géosciences'],
+  ['Q584250', 'Shaw', 'prix Shaw'], ['Q57232945', 'Shaw', 'prix Shaw en astronomie'], ['Q57202753', 'Shaw', 'prix Shaw en sciences de la vie'],
+  ['Q658444', 'Kyoto', 'prix Kyoto'], ['Q1957671', 'Or CNRS', "médaille d'or du CNRS"], ['Q330957', 'Bruce', 'médaille Bruce'],
+];
+// Types d'objets « à son nom » : théorème, lemme, conjecture, équation, loi scientifique,
+// concept ou objet mathématique, unité de mesure.
+const EPONYM_TYPES = ['Q65943', 'Q207505', 'Q319141', 'Q11345', 'Q408891', 'Q24034552', 'Q246672', 'Q47574'];
+
+// Identifiants Wikidata des personnes connues par leur identifiant IdRef.
+export async function qidsForIdrefs(idrefs) {
+  const out = new Map();
+  const list = [...new Set(idrefs)].filter(x => /^\d{8}[\dX]$/i.test(x));
+  for (let i = 0; i < list.length; i += 80) {
+    const chunk = list.slice(i, i + 80);
+    const r = await sparql(`SELECT ?idref ?p WHERE { VALUES ?idref { ${chunk.map(x => `"${x}"`).join(' ')} } ?p wdt:P269 ?idref }`).catch(() => null);
+    for (const b of r?.results?.bindings || []) out.set(val(b, 'idref'), qid(val(b, 'p')));
+  }
+  return out;
+}
+
+export async function wikidataFame(qids) {
+  const out = new Map();
+  const list = [...new Set(qids)].filter(q => /^Q\d+$/.test(q));
+  const rank = new Map(AWARDS.map((a, i) => [a[0], i]));
+  for (let i = 0; i < list.length; i += 40) {
+    const chunk = list.slice(i, i + 40);
+    const values = chunk.map(q => 'wd:' + q).join(' ');
+    const [aw, ep] = await Promise.all([
+      sparql(`SELECT ?p ?award ?year WHERE { VALUES ?p { ${values} } VALUES ?award { ${AWARDS.map(a => 'wd:' + a[0]).join(' ')} }
+        ?p p:P166 ?st . ?st ps:P166 ?award . OPTIONAL { ?st pq:P585 ?d BIND(YEAR(?d) AS ?year) } }`).catch(() => null),
+      sparql(`SELECT ?p (COUNT(DISTINCT ?x) AS ?n) (GROUP_CONCAT(DISTINCT ?lab; separator="|") AS ?ex) WHERE {
+        VALUES ?p { ${values} } ?x wdt:P138 ?p . ?x wdt:P31/wdt:P279? ?t .
+        VALUES ?t { ${EPONYM_TYPES.map(t => 'wd:' + t).join(' ')} }
+        OPTIONAL { ?x rdfs:label ?lab . FILTER(LANG(?lab) = "fr") } } GROUP BY ?p`).catch(() => null),
+    ]);
+    for (const q of chunk) out.set(q, { awards: [], eponyms: 0, examples: [] });
+    for (const b of aw?.results?.bindings || []) {
+      const p = qid(val(b, 'p')), a = qid(val(b, 'award'));
+      const def = AWARDS.find(x => x[0] === a);
+      const f = out.get(p);
+      if (f && def && !f.awards.some(x => x.qid === a)) f.awards.push({ qid: a, short: def[1], label: def[2], year: val(b, 'year') ? +val(b, 'year') : null });
+    }
+    for (const b of ep?.results?.bindings || []) {
+      const f = out.get(qid(val(b, 'p')));
+      if (!f) continue;
+      f.eponyms = +val(b, 'n') || 0;
+      f.examples = (val(b, 'ex') || '').split('|').filter(Boolean).slice(0, 8);
+    }
+    for (const f of out.values()) f.awards.sort((x, y) => rank.get(x.qid) - rank.get(y.qid));
+  }
+  return out;
+}

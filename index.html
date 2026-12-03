@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Literata:ital,opsz,wght@0,7..72,500;0,7..72,600;0,7..72,700;1,7..72,500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=36">
+<link rel="stylesheet" href="css/style.css?v=37">
 </head>
 <body>
 <header class="top">
@@ -67,6 +67,7 @@
 
     <div class="opts" id="opts">
       <label><input type="checkbox" id="wd" checked> Compléter avec d'autres sources (thèses avant 1985 ou à l'étranger)</label>
+      <label title="Prix Nobel, médaille Fields, prix Abel, Turing, Wolf, Crafoord, Shaw, Kyoto, médaille d'or du CNRS, médaille Bruce, ou théorème, loi, équation, objet mathématique ou unité à son nom (Wikidata)"><input type="checkbox" id="hl"> Mettre en valeur les grands noms</label>
       <details class="limit" id="limit">
         <summary>Limiter le nombre de générations</summary>
         <div class="limit-body">
@@ -155,6 +156,8 @@
     <span><b class="ln d" style="border-color:#3f7f8c;border-top-style:dotted"></b>DataCite (thèses à DOI)</span>
     <span><b class="ln d" style="border-color:#5d3d91"></b>Mathematics Genealogy</span>
     <span><b class="ln" style="border-color:var(--d-let)"></b>Encadrant ajouté à la main</span>
+    <span class="hl-legend" hidden><i class="lg-star"></i>Grand nom : grand prix (badge) ou théorème, loi, objet à son nom (★)</span>
+    <span class="hl-legend" hidden><i class="lg-mstar"></i>Mis en valeur à la main</span>
   </div>
 </main>
 
@@ -165,6 +168,6 @@
   </div>
 </footer>
 
-<script type="module" src="js/app.js?v=36"></script>
+<script type="module" src="js/app.js?v=37"></script>
 </body>
 </html>

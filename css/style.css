@@ -132,6 +132,14 @@ main { max-width: 1400px; margin: 0 auto; padding: 18px max(2vw, 10px) 40px; dis
 .node.sel .card { stroke: var(--ink); stroke-width: 2.6; }
 .node:focus-visible { outline: none; }
 .node:focus-visible .card { stroke: var(--accent); stroke-width: 3; }
+.node.star .card { stroke: #c99a06; stroke-width: 2.2; fill: light-dark(#fff8e1, #2b2610); }
+.node.mstar .card { stroke: var(--accent); stroke-width: 2.2; fill: light-dark(#fdf0f5, #2a1620); }
+.node.star.focus .card, .node.mstar.focus .card { stroke-width: 3; }
+.starb rect { fill: #c99a06; }
+.node.mstar .starb rect { fill: var(--accent); }
+.starb text { font: 700 10.5px var(--sans); fill: #fff; }
+.legend .lg-star { background: #fff8e1; border: 2px solid #c99a06; border-radius: 4px; }
+.legend .lg-mstar { background: #fdf0f5; border: 2px solid var(--accent); border-radius: 4px; }
 .node .n { font: 600 15px var(--serif); fill: var(--ink); }
 .node .m { font: 12.5px var(--sans); fill: var(--muted); }
 .node .b { font: 600 12px var(--sans); fill: var(--accent); }
