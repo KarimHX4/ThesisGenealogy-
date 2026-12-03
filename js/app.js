@@ -1,11 +1,12 @@
-import * as api from './api.js?v=45';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=45';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=45';
+import * as api from './api.js?v=46';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=46';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=46';
 
 {
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const norm = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+// Comparaison des noms : sans accents, majuscules, tirets ni apostrophes (« Lachièze-Rey » = « lachieze rey »)
+const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 const els = {
   q: $('#q'), form: $('#search'), suggest: $('#suggest'), up: $('#up'), down: $('#down'), wd: $('#wd'),
@@ -511,7 +512,7 @@ ${t.type && t.external === 'Sudoc' ? `<dt>Diplôme</dt><dd>${esc(t.type)}</dd>` 
 
   // directeurs : ceux du graphe + ceux mentionnés par la thèse
   const dirIds = new Set(advisors.map(a => a.id));
-  const extraDirs = (t?.directeurs || []).filter(d => !dirIds.has(d.id));
+  const extraDirs = (t?.directeurs || []).filter(d => !dirIds.has(d.id) && !advisors.some(a => api.nameKey(a.name) === api.nameKey(api.fullName(d))));
   if (advisors.length || extraDirs.length) {
     const kindTag = a => {
       const k = g.edges.get(a.id + '>' + n.id)?.kind;
@@ -1022,7 +1023,7 @@ function personItems(res) {
   const kept = all.filter(p => {
     if (p.has_idref) return true;
     if (!(p.roles?.['Auteur / Autrice'] > 0)) return false;
-    const twin = withIdref.find(q => norm(api.fullName(q)) === norm(api.fullName(p)));
+    const twin = withIdref.find(q => api.nameKey(api.fullName(q)) === api.nameKey(api.fullName(p)));
     return !(twin && (p.theses || []).every(t => (twin.theses || []).includes(t)));
   });
   return kept.map(p => {

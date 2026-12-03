@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=45';
+import * as api from './api.js?v=46';
 
 
 const ROLE_AUTEUR = 'auteur';
@@ -138,7 +138,7 @@ async function ascend(g, frontier, up, { report, roots = [] } = {}) {
         g.link(p.id, id, p.kind, p.meta);
       }
     });
-    await Promise.all(next.filter(id => g.nodes.get(id).source === 'theses').map(id => loadPerson(g, id).catch(() => null)));
+    await Promise.all(next.filter(id => g.nodes.get(id).source === 'theses' && !g.nodes.get(id).loaded).map(id => loadPerson(g, id).catch(() => null)));
     report?.(`Ancêtres : ${g.nodes.size} personnes`);
     frontier = next;
   }
@@ -153,7 +153,8 @@ async function parentsOf(g, id) {
   const has = (pid, name) => parents.some(p => p.id === pid || (name && normName(p.name) === normName(name)));
   for (const t of n.theses || []) {
     for (const d of t.directeurs) {
-      if (d.id && !has(d.id)) parents.push({ id: d.id, name: api.fullName(d), data: nodeFromRef(d), kind: 'theses' });
+      const r = d.id ? d : await resolveRef(d);
+      if (r && !has(r.id, api.fullName(r))) parents.push({ id: r.id, name: api.fullName(r), data: r.byName ? { ...nodeFromRef(r), loaded: true } : nodeFromRef(r), kind: 'theses' });
     }
   }
   for (const a of await archiveLinks(id, 'eleve')) {
@@ -174,13 +175,22 @@ async function parentsOf(g, id) {
     for (const t of theses) {
       for (const d of t.directeurs) {
         const name = `${d.prenom} ${d.nom}`.trim();
-        const pid = d.ppn && isPpnId(d.ppn) ? d.ppn : 'sudoc:' + normName(name).replace(/ /g, '-');
+        const pid = d.ppn && isPpnId(d.ppn) ? d.ppn : (await api.resolvePersonByName(d.prenom, d.nom).catch(() => null))?.id || 'sudoc:' + normName(name).replace(/ /g, '-');
         if (pid === id || has(pid, name)) continue;
         parents.push({ id: pid, name, data: { ...nodeFromRef({ id: pid, nom: d.nom, prenom: d.prenom }), hasIdref: isPpnId(pid), ...(isPpnId(pid) ? {} : { source: 'sudoc', loaded: true }) }, kind: 'sudoc', meta: { sudoc: t.ppn } });
       }
     }
   }
   return parents;
+}
+
+// Directeur cité sans identifiant (souvent : nom écrit sans accent ni tiret) :
+// rattaché à sa fiche IdRef quand une seule personne porte ce nom, sinon gardé sous son nom.
+async function resolveRef(d) {
+  if (!d.nom) return null;
+  const r = await api.resolvePersonByName(d.prenom, d.nom).catch(() => null);
+  if (r) return { id: r.id, nom: r.nom, prenom: r.prenom };
+  return { id: 'nom:' + normName(`${d.prenom || ''} ${d.nom}`).replace(/ /g, '-'), nom: d.nom, prenom: d.prenom, byName: true };
 }
 
 const sudocThesis = t => ({
@@ -504,7 +514,7 @@ export async function addDescendants(g, id, depth = Infinity, report) {
     const byDir = new Map(frontier.map(f => [f, []]));
     const ppns = frontier.filter(isPpn);
     // personnes sans identifiant IdRef : ancien service « personne » en secours
-    for (const f of frontier.filter(x => !isPpn(x) && !x.startsWith('these:'))) {
+    for (const f of frontier.filter(x => !isPpn(x) && !x.startsWith('these:') && !x.startsWith('nom:') && !x.startsWith('sudoc:'))) {
       try { const n = await loadPerson(g, f); if (n?.directed) byDir.set(f, n.directed); } catch { /* ignoré */ }
     }
     for (let i = 0; i < ppns.length; i += 40) {
@@ -522,6 +532,21 @@ export async function addDescendants(g, id, depth = Infinity, report) {
         }
         if (!list.length) break;
         debut += list.length;
+      }
+    }
+    // thèses où la personne est citée comme directrice sans lien IdRef (nom sans accent, sans tiret…)
+    const named = ppns.map(p => g.nodes.get(p)).filter(n => n?.nom && n?.prenom);
+    for (let i = 0; i < named.length; i += 20) {
+      const chunk = named.slice(i, i + 20);
+      const byKey = new Map(chunk.map(n => [api.nameKey(`${n.prenom} ${n.nom}`), n.id]));
+      const q = `directeursNP:(${chunk.map(n => `"${api.stripAccents(`${n.nom} ${n.prenom}`).replace(/["\\]/g, '')}"`).join(' OR ')})`;
+      const r = await api.searchTheses(q, { nombre: 500, tri: 'dateAsc' }).catch(() => null);
+      for (const raw of r?.theses || []) {
+        const t = thesisInfo(raw);
+        for (const dir of t.directeurs) {
+          const pid = !dir.id && byKey.get(api.nameKey(`${dir.prenom} ${dir.nom}`));
+          if (pid && !byDir.get(pid).some(x => x.id === t.id)) byDir.get(pid).push(t);
+        }
       }
     }
     for (const [pid, theses] of byDir) {

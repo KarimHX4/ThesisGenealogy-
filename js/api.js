@@ -85,6 +85,13 @@ export function fullName(p) {
   return [prettyName(p.prenom), prettyName(p.nom)].filter(Boolean).join(' ');
 }
 
+// Clé de comparaison des noms : sans accents, majuscules, tirets ni apostrophes
+// (« Lachièze-Rey » = « LACHIEZE REY » = « Lachieze-rey »).
+export function nameKey(s) {
+  return (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+export const stripAccents = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
 // ---------- theses.fr : personnes ----------
 // Recherche sur mots entiers ; les débuts de noms passent par completePersons().
 export function searchPersons(q, nombre = 8) {
@@ -92,6 +99,28 @@ export function searchPersons(q, nombre = 8) {
   if (!terms.length) return Promise.resolve({ totalHits: 0, personnes: [] });
   const url = `${THESES_API}/personnes/recherche/?q=${encodeURIComponent(terms.join(' '))}&debut=0&nombre=${nombre}&tri=pertinence`;
   return getJSON(url).then(r => r || { totalHits: 0, personnes: [] });
+}
+
+// Retrouve la fiche IdRef d'une personne citée sans identifiant (nom écrit sans accent, sans tiret…).
+// Retourne la fiche seulement si une seule personne avec IdRef porte exactement ce nom (aux accents près).
+export function resolvePersonByName(prenom, nom) {
+  const key = nameKey(`${prenom || ''} ${nom || ''}`);
+  if (!key.includes(' ')) return Promise.resolve(null);
+  return memo('byname:' + key, async () => {
+    const queries = [...new Set([`${prenom} ${nom}`, stripAccents(`${prenom} ${nom}`)])];
+    const lists = await Promise.all(queries.map(q => searchPersons(q, 20).then(r => r.personnes || []).catch(() => [])));
+    const cands = new Map();
+    for (const p of lists.flat()) {
+      if (p.has_idref && p.id && nameKey(`${p.prenom} ${p.nom}`) === key) cands.set(p.id, p);
+    }
+    if (cands.size > 1) {
+      // homonymes : on ne garde que ceux qui dirigent des thèses, s'il n'en reste qu'un
+      const dirs = [...cands.values()].filter(p => (p.roles?.['Directeur / Directrice'] || 0) > 0);
+      return dirs.length === 1 ? { id: dirs[0].id, nom: dirs[0].nom, prenom: dirs[0].prenom } : null;
+    }
+    const p = [...cands.values()][0];
+    return p ? { id: p.id, nom: p.nom, prenom: p.prenom } : null;
+  });
 }
 
 // Autocomplétion native de theses.fr (préfixe sur nom et prénom).
@@ -385,13 +414,17 @@ export async function dataciteDissertations(nom, prenom) {
   const fam = (nom || '').replace(/["\\]/g, '').trim();
   const giv = firstToken(prenom).replace(/[^a-z]/g, '');
   if (!fam || !giv) return [];
-  const q = `types.resourceTypeGeneral:Dissertation AND contributors.contributorType:Supervisor AND creators.familyName:"${fam}" AND creators.givenName:${giv}*`;
+  // variantes avec et sans accents (les dépôts n'écrivent pas tous les noms de la même façon)
+  const fams = [...new Set([fam, stripAccents(fam)])].map(f => `creators.familyName:"${f}"`).join(' OR ');
+  const givAcc = (prenom || '').trim().split(/[\s\-.]+/)[0].toLowerCase().replace(/[^\p{L}]/gu, '');
+  const givs = [...new Set([giv, givAcc].filter(Boolean))].map(x => `creators.givenName:${x}*`).join(' OR ');
+  const q = `types.resourceTypeGeneral:Dissertation AND contributors.contributorType:Supervisor AND (${fams}) AND (${givs})`;
   const r = await memo('dc:' + q, () => cachedJSON('dc:' + q, () => limitDc(() => getJSON(`${DATACITE}?query=${encodeURIComponent(q)}&page[size]=25`))));
   const out = [];
   for (const d of r?.data || []) {
     const a = d.attributes || {};
     if (NOT_DOCTORAL.test(a.types?.resourceType || '')) continue;
-    const creator = (a.creators || []).find(c => norm(c.familyName || '') === norm(fam) && firstToken(c.givenName || '') .startsWith(giv));
+    const creator = (a.creators || []).find(c => nameKey(c.familyName || '') === nameKey(fam) && firstToken(c.givenName || '') .startsWith(giv));
     if (!creator) continue;
     const orcidOf = p => (p.nameIdentifiers || []).find(x => /orcid/i.test(x.nameIdentifierScheme || ''))?.nameIdentifier?.trim().replace(/^https?:\/\/orcid.org\//, '') || null;
     const supervisors = (a.contributors || []).filter(c => c.contributorType === 'Supervisor' && (c.familyName || c.name))
@@ -688,6 +721,6 @@ export function idrefName(ppn) {
 // (notices de titres et travaux, hommages publiés par les observatoires…), chacun avec sa source.
 export function archives() {
   return memo('archives', async () => {
-    try { return await (await fetch('data/archives.json?v=45')).json(); } catch { return { sources: {}, liens: [] }; }
+    try { return await (await fetch('data/archives.json?v=46')).json(); } catch { return { sources: {}, liens: [] }; }
   });
 }
