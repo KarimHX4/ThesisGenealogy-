@@ -383,18 +383,19 @@ export async function dataciteDissertations(nom, prenom) {
 // ---------- Mathematics Genealogy Project (via le serveur public de Geneagrapher) ----------
 // Base de référence pour les mathématiques, la physique et l'astronomie. On l'interroge
 // seulement pour des personnes dont l'identifiant MGP est connu (Wikidata P549).
-export function mgpAncestors(mgpId, timeout = 20000) {
+export function mgpAncestors(mgpId, { timeout = 120000, onProgress } = {}) {
   if (MOCK) return Promise.resolve(MOCK('mgp:' + mgpId));
   return memo('mgp:' + mgpId, () => new Promise((resolve, reject) => {
     let ws;
     const t = setTimeout(() => { try { ws.close(); } catch { /* fermé */ } reject(new Error('MGP ne répond pas')); }, timeout);
     try { ws = new WebSocket('wss://ggrphr.davidalber.net'); } catch (e) { clearTimeout(t); reject(e); return; }
     ws.onopen = () => ws.send(JSON.stringify({
-      kind: 'build-graph', options: { reportingCallback: false },
+      kind: 'build-graph', options: { reportingCallback: !!onProgress },
       startNodes: [{ recordId: +mgpId, getAdvisors: true, getDescendants: false }],
     }));
     ws.onmessage = ev => {
       let res; try { res = JSON.parse(ev.data); } catch { return; }
+      if (res.kind === 'progress') { onProgress?.(res.payload?.done || 0); return; }
       if (res.kind !== 'graph') return;
       clearTimeout(t); ws.close();
       const p = res.payload || {};

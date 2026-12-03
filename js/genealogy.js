@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=24';
+import * as api from './api.js?v=25';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -187,7 +187,7 @@ async function addWikidataAdvisors(g, ids) {
 // Complète l'ascendance de `startIds` (déjà remontée sur theses.fr) avec Wikidata :
 // encadrants supplémentaires (par lots), dont on remonte ensuite la lignée,
 // puis lignées anciennes au-delà de theses.fr. `limitGen` : génération la plus haute autorisée.
-async function completeWithWikidata(g, startIds, limitGen = -Infinity, report) {
+async function completeWithWikidata(g, startIds, limitGen = -Infinity, report, { mgp = true } = {}) {
   let ids = startIds;
   for (let round = 0; round < 4 && ids.length; round++) {
     report?.('Recherche de co-encadrants sur Wikidata…');
@@ -208,7 +208,19 @@ async function completeWithWikidata(g, startIds, limitGen = -Infinity, report) {
   await Promise.all(roots.map(n => { n.wdDone = true; return extendWithWikidata(g, n.id, n.gen - limitGen).catch(() => null); }));
   // thèses soutenues à l'étranger : DataCite et Mathematics Genealogy Project
   report?.('Thèses étrangères (DataCite, Mathematics Genealogy Project)…');
-  await extendExternal(g, limitGen);
+  await extendExternal(g, limitGen, { mgp });
+}
+
+// Mathematics Genealogy Project en arrière-plan (réponses parfois longues : jusqu'à une minute).
+// À appeler après l'affichage de l'arbre ; retourne le nombre de personnes ajoutées.
+export async function enrichWithMgp(g, limitGen = -Infinity, onProgress) {
+  const before = g.nodes.size;
+  for (let round = 0; round < 3; round++) {
+    const roots = [...g.nodes.values()].filter(n => n.mgp && !n.mgpDone && n.gen > limitGen && !g.advisorsOf(n.id).length);
+    if (!roots.length) break;
+    for (const n of roots) await extendWithMgp(g, n.id, n.gen - limitGen, done => onProgress?.(n, done)).catch(() => null);
+  }
+  return g.nodes.size - before;
 }
 
 // ---- Sources pour les thèses étrangères
@@ -261,11 +273,11 @@ async function extendWithDataCite(g, id) {
 }
 
 // Mathematics Genealogy Project : toute l'ascendance d'une personne dont l'identifiant MGP est connu.
-async function extendWithMgp(g, id, maxDepth = Infinity) {
+async function extendWithMgp(g, id, maxDepth = Infinity, onProgress) {
   const n = g.nodes.get(id);
   if (!n?.mgp || n.mgpDone) return [];
   n.mgpDone = true;
-  const recs = await api.mgpAncestors(n.mgp).catch(() => null);
+  const recs = await api.mgpAncestors(n.mgp, { onProgress }).catch(() => null);
   if (!recs) return [];
   const rec = k => recs[k] || recs[String(k)];
   const idOf = new Map([[String(n.mgp), id]]);
@@ -306,13 +318,13 @@ async function extendWithMgp(g, id, maxDepth = Infinity) {
 
 // Pour chaque personne sans encadrant connu : MGP (si identifiant connu), puis DataCite,
 // puis Wikidata pour les encadrants nouvellement trouvés ; quelques tours au plus.
-async function extendExternal(g, limitGen = -Infinity) {
+async function extendExternal(g, limitGen = -Infinity, { mgp = true } = {}) {
   for (let round = 0; round < 4; round++) {
     const roots = [...g.nodes.values()].filter(n => n.gen > limitGen && !g.advisorsOf(n.id).length);
     if (!roots.length) break;
     const added = [];
     await Promise.all(roots.map(async n => {
-      added.push(...await extendWithMgp(g, n.id, n.gen - limitGen).catch(() => []));
+      if (mgp) added.push(...await extendWithMgp(g, n.id, n.gen - limitGen).catch(() => []));
       if (!g.advisorsOf(n.id).length) added.push(...await extendWithDataCite(g, n.id).catch(() => []));
       if (!g.advisorsOf(n.id).length && !n.wdDone && n.source !== 'theses') {
         n.wdDone = true;
@@ -328,7 +340,7 @@ async function extendExternal(g, limitGen = -Infinity) {
  * opts : up (générations d'ancêtres), down (générations de doctorants), wikidata (bool),
  *        onProgress(message, graph) appelé régulièrement pour un rendu progressif.
  */
-export async function build(rootId, { up = Infinity, down = Infinity, wikidata = true, onProgress } = {}) {
+export async function build(rootId, { up = Infinity, down = Infinity, wikidata = true, mgp = true, onProgress } = {}) {
   const g = new Graph();
   const root = await loadPerson(g, rootId);
   if (!root) throw new api.ApiError('Personne introuvable sur theses.fr.', 'notfound');
@@ -338,7 +350,7 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
   report('Personne chargée');
 
   await ascend(g, [root.id], up, { report });
-  if (wikidata) await completeWithWikidata(g, [...g.nodes.keys()], -up, report);
+  if (wikidata) await completeWithWikidata(g, [...g.nodes.keys()], -up, report, { mgp });
 
   if (down > 0) await addDescendants(g, root.id, down, report);
   return g;

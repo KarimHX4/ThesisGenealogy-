@@ -1,6 +1,6 @@
-import * as api from './api.js?v=24';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=24';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=24';
+import * as api from './api.js?v=25';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=25';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=25';
 
 {
 const $ = s => document.querySelector(s);
@@ -601,7 +601,7 @@ async function showPerson(id) {
   let lastFit = 0;
   try {
     const g = await build(id, {
-      up: genValue(els.up), down: genValue(els.down), wikidata: els.wd.checked,
+      up: genValue(els.up), down: genValue(els.down), wikidata: els.wd.checked, mgp: false,
       onProgress: (msg, g) => {
         if (seq !== state.seq) return;
         state.graph = g;
@@ -617,6 +617,16 @@ async function showPerson(id) {
     status('');
     if (!matchMedia('(max-width: 900px)').matches) {
       select(g.rootId);
+    }
+    // lignées du Mathematics Genealogy Project, complétées après coup (réponses lentes)
+    if (els.wd.checked && [...g.nodes.values()].some(n => n.mgp && !g.advisorsOf(n.id).length)) {
+      status('Mathematics Genealogy Project : recherche d\'ancêtres supplémentaires (jusqu\'à une minute)…', true);
+      const added = await enrichWithMgp(g, -genValue(els.up), (n, done) => {
+        if (seq === state.seq) status(`Mathematics Genealogy Project : lignée de ${n.name}, ${done} fiches lues…`, true);
+      });
+      if (seq !== state.seq || state.graph !== g) return;
+      if (added) { render(false); summarizePerson(); if (state.selected) renderPanel(); }
+      status(added ? `${added} ancêtre${added > 1 ? 's' : ''} ajouté${added > 1 ? 's' : ''} grâce au Mathematics Genealogy Project` : '', false, 6000);
     }
   } catch (err) {
     if (seq !== state.seq) return;
@@ -1030,7 +1040,7 @@ async function showKin(idA, idB) {
   els.svg.innerHTML = ''; els.toolbar.hidden = true; els.empty.hidden = true;
   els.summary.innerHTML = `<div class="kinbox"><h2>Recherche d'un ancêtre commun…</h2><p>Remontée des deux lignées de directeurs de thèse.</p></div>`;
   const progress = { A: 0, B: 0 };
-  const opts = who => ({ up: Infinity, down: 0, wikidata: els.wd.checked,
+  const opts = who => ({ up: Infinity, down: 0, wikidata: els.wd.checked, mgp: false,
     onProgress: (msg, g) => { if (seq !== state.seq) return; progress[who] = g.nodes.size; status(`Lignées remontées : ${progress.A + progress.B} personnes`, true); } });
   try {
     const [gA, gB] = await Promise.all([build(idA, opts('A')), build(idB, opts('B'))]);
@@ -1179,7 +1189,7 @@ async function showGroup(ids) {
   const worker = async () => {
     while (queue.length) {
       const id = queue.shift();
-      try { graphs.push(await build(id, { up: Infinity, down: 0, wikidata: els.wd.checked })); }
+      try { graphs.push(await build(id, { up: Infinity, down: 0, wikidata: els.wd.checked, mgp: false })); }
       catch (err) { notes.push(`${id} : ${err.message}`); }
       done++;
       if (seq === state.seq) status(`Arbres construits : ${done} / ${ids.length}`, true);
