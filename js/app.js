@@ -1,6 +1,6 @@
-import * as api from './api.js?v=27';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=27';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=27';
+import * as api from './api.js?v=28';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=28';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=28';
 
 {
 const $ = s => document.querySelector(s);
@@ -434,7 +434,7 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   }
 
   const acts = [];
-  if (n.source === 'theses' && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre de ${esc(n.name)}</button>`);
+  if ((n.source === 'theses' || n.id.startsWith('wd:')) && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre de ${esc(n.name)}</button>`);
   if (n.source === 'theses' && !n.expanded && (n.nbDoctorants || !n.loaded) && students.length < (n.nbDoctorants || 1)) acts.push(`<button type="button" class="btn" data-act="down">Afficher ses doctorants${n.nbDoctorants ? ` (${n.nbDoctorants})` : ''}</button>`);
   if (!n.upExpanded && state.graphKind !== 'lab') {
     acts.push(`<button type="button" class="btn" data-act="up1">Afficher ses encadrants de thèse</button>`);
@@ -835,10 +835,11 @@ async function personSuggestions(q, max = 8) {
   // le dernier mot est peut-être incomplet : on cherche aussi sans lui (doctorants sans IdRef,
   // absents de l'autocomplétion de theses.fr), puis on filtre sur le début des noms
   const words = q.trim().split(/\s+/);
-  const [res, res2, comp] = await Promise.all([
+  const [res, res2, comp, wd] = await Promise.all([
     api.searchPersons(q, 20).catch(() => ({ totalHits: 0, personnes: [] })),
     words.length > 1 ? api.searchPersons(words.slice(0, -1).join(' '), 50).catch(() => ({ personnes: [] })) : { personnes: [] },
     api.completePersons(q),
+    q.trim().length >= 4 ? api.wikidataSearchPersons(q, 3).catch(() => []) : [],
   ]);
   const items = personItems(res).filter(it => nameMatches(it.title, q));
   for (const it of personItems(res2)) if (nameMatches(it.title, q) && !items.some(i => i.id === it.id)) items.push(it);
@@ -846,7 +847,14 @@ async function personSuggestions(q, max = 8) {
     if (items.some(i => i.id === c.id) || !nameMatches(c.suggestion, q)) continue;
     items.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id, hash: 'p=' + encodeURIComponent(c.id) });
   }
-  return items.slice(0, max);
+  // personnes absentes de theses.fr (savants anciens, thèses étrangères), trouvées sur Wikidata
+  const wdItems = wd.filter(w => !items.some(i => i.id === w.idref)).map(w => ({
+    title: w.label,
+    meta: [w.born || w.died ? `${w.born || '?'}–${w.died || ''}` : '', w.description, 'Wikidata'].filter(Boolean).join(' · '),
+    id: w.idref && /^\d{8}[\dX]$/i.test(w.idref) ? w.idref : 'wd:' + w.qid,
+    hash: 'p=' + encodeURIComponent(w.idref && /^\d{8}[\dX]$/i.test(w.idref) ? w.idref : 'wd:' + w.qid),
+  }));
+  return [...items.slice(0, max - wdItems.length), ...wdItems];
 }
 
 async function suggestPersons(q, auto = false) {
@@ -1008,8 +1016,7 @@ async function resolvePerson(input) {
   if (input.dataset.id) return input.dataset.id;
   const q = input.value.trim();
   if (!q) return null;
-  const res = await api.searchPersons(q, 5);
-  const its = personItems(res);
+  const its = await personSuggestions(q, 8);
   const it = its.find(x => norm(x.title) === norm(q)) || (its.length === 1 ? its[0] : null);
   if (it) { input.value = it.title; input.dataset.id = it.id; input.classList.add('ok'); }
   return it?.id || null;
@@ -1045,6 +1052,14 @@ async function showKin(idA, idB) {
   try {
     const [gA, gB] = await Promise.all([build(idA, opts('A')), build(idB, opts('B'))]);
     if (seq !== state.seq) return;
+    // les lignées anciennes se rejoignent souvent dans le Mathematics Genealogy Project
+    if (els.wd.checked) {
+      status('Mathematics Genealogy Project : prolongement des deux lignées (jusqu\'à une minute ou deux)…', true);
+      for (const g of [gA, gB]) {
+        await enrichWithMgp(g, -Infinity, (n, done) => { if (seq === state.seq) status(`Mathematics Genealogy Project : lignée de ${n.name}, ${done} fiche${done > 1 ? 's' : ''} lue${done > 1 ? 's' : ''}…`, true); });
+        if (seq !== state.seq) return;
+      }
+    }
     const A = gA.nodes.get(gA.rootId), B = gB.nodes.get(gB.rootId);
     pick1.set(A.id, A.name); pick2.set(B.id, B.name);
     document.title = `${A.name} & ${B.name} · Généalogie de thèse`;
@@ -1155,7 +1170,7 @@ els.grpform.addEventListener('submit', async e => {
     if (isPpnText(name)) { ids[i] = name.trim().toUpperCase(); return; }
     if (groupPicked.has(norm(name))) { ids[i] = groupPicked.get(norm(name)); return; }
     try {
-      const its = personItems(await api.searchPersons(name, 5));
+      const its = await personSuggestions(name, 8);
       const exact = its.find(x => norm(x.title) === norm(name));
       const it = exact || its[0];
       if (!it) { notes.push(`« ${name} » introuvable sur theses.fr`); return; }

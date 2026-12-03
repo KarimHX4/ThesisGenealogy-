@@ -433,3 +433,33 @@ export function mgpAncestors(mgpId, { timeout = 120000, onProgress } = {}) {
     ws.onerror = () => { clearTimeout(t); reject(new Error('MGP injoignable')); };
   }));
 }
+
+// ---------- Wikidata : recherche de personnes hors theses.fr (savants anciens, étrangers) ----------
+// API d'entités (rapide), filtrée sur les humains ayant une information de filiation académique.
+const WD_API = 'https://www.wikidata.org/w/api.php';
+const claimVal = (e, p) => e.claims?.[p]?.[0]?.mainsnak?.datavalue?.value;
+function entityInfo(e) {
+  const label = e.labels?.fr?.value || e.labels?.en?.value || e.labels?.mul?.value || Object.values(e.labels || {})[0]?.value || e.id;
+  const time = v => yearOf(v?.time);
+  return {
+    qid: e.id, label, description: e.descriptions?.fr?.value || e.descriptions?.en?.value || '',
+    human: (e.claims?.P31 || []).some(c => c.mainsnak?.datavalue?.value?.id === 'Q5'),
+    academic: !!(e.claims?.P184 || e.claims?.P185 || e.claims?.P549 || e.claims?.P1066),
+    born: time(claimVal(e, 'P569')), died: time(claimVal(e, 'P570')),
+    mgp: claimVal(e, 'P549') || null, idref: claimVal(e, 'P269') || null,
+  };
+}
+export async function wikidataEntities(qids) {
+  if (!qids.length) return [];
+  const url = `${WD_API}?action=wbgetentities&ids=${qids.join('|')}&props=labels|descriptions|claims&languages=fr|en|mul&format=json&origin=*`;
+  const r = await memo('wde:' + qids.join('|'), () => getJSON(url));
+  return Object.values(r?.entities || {}).filter(e => !e.missing).map(entityInfo);
+}
+export async function wikidataSearchPersons(q, limit = 4) {
+  const url = `${WD_API}?action=wbsearchentities&search=${encodeURIComponent(q)}&language=fr&uselang=fr&type=item&limit=15&format=json&origin=*`;
+  const r = await memo('wds:' + q, () => getJSON(url)).catch(() => null);
+  const ids = (r?.search || []).map(x => x.id);
+  const infos = await wikidataEntities(ids).catch(() => []);
+  const byId = new Map(infos.map(i => [i.qid, i]));
+  return ids.map(id => byId.get(id)).filter(i => i && i.human && i.academic).slice(0, limit);
+}

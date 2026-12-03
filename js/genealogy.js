@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=27';
+import * as api from './api.js?v=28';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -342,6 +342,25 @@ async function extendExternal(g, limitGen = -Infinity, { mgp = true } = {}) {
  */
 export async function build(rootId, { up = Infinity, down = Infinity, wikidata = true, mgp = true, onProgress } = {}) {
   const g = new Graph();
+  // personne absente de theses.fr, trouvée sur Wikidata (savant ancien, thèse étrangère…)
+  if (rootId.startsWith('wd:')) {
+    const [info] = await api.wikidataEntities([rootId.slice(3)]);
+    if (!info) throw new api.ApiError('Personne introuvable sur Wikidata.', 'notfound');
+    if (info.idref && /^\d{8}[\dX]$/i.test(info.idref)) {
+      // elle a aussi une fiche IdRef : on passe par theses.fr, plus complet
+      try { return await build(info.idref, { up, down, wikidata, mgp, onProgress }); } catch { /* on continue avec Wikidata */ }
+    }
+    g.upsert(rootId, { name: info.label, source: 'wikidata', wikidata: info.qid, wdMatch: 'wikidata', born: info.born, died: info.died, mgp: info.mgp, loaded: true });
+    g.rootId = rootId;
+    g.setGen(rootId, 0);
+    onProgress?.('Lignée Wikidata…', g);
+    if (wikidata) {
+      g.nodes.get(rootId).wdDone = true;
+      await extendWithWikidata(g, rootId, up).catch(() => null);
+      await extendExternal(g, -up, { mgp });
+    }
+    return g;
+  }
   const root = await loadPerson(g, rootId);
   if (!root) throw new api.ApiError('Personne introuvable sur theses.fr.', 'notfound');
   g.rootId = root.id;
@@ -567,6 +586,7 @@ function ascentDistances(g) {
 function identityKeys(g, id) {
   const n = g.nodes.get(id), k = [id];
   if (n?.wikidata) k.push('wd:' + n.wikidata);
+  if (n?.mgp) k.push('mgp:' + n.mgp);
   return k;
 }
 
@@ -638,7 +658,13 @@ export function mergeGroup(graphs) {
   // une personne connue par IdRef dans un arbre et seulement par Wikidata dans un autre
   const alias = new Map(); // qid -> id theses.fr
   for (const src of graphs) for (const n of src.nodes.values()) if (n.wikidata && !n.id.startsWith('wd:')) alias.set(n.wikidata, n.id);
-  const idOf = id => (id.startsWith('wd:') && alias.has(id.slice(3)) ? alias.get(id.slice(3)) : id);
+  // même personne connue par le MGP dans un arbre et par Wikidata ou IdRef dans un autre
+  const mgpAlias = new Map();
+  for (const src of graphs) for (const n of src.nodes.values()) if (n.mgp && !n.id.startsWith('mgp:')) mgpAlias.set(String(n.mgp), n.id);
+  const idOf = id => {
+    if (id.startsWith('mgp:') && mgpAlias.has(id.slice(4))) id = mgpAlias.get(id.slice(4));
+    return id.startsWith('wd:') && alias.has(id.slice(3)) ? alias.get(id.slice(3)) : id;
+  };
   for (const src of graphs) {
     for (const n of src.nodes.values()) {
       const { gen: _g, _genSet, ...data } = n;
