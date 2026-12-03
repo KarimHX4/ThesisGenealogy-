@@ -1,6 +1,6 @@
-import * as api from './api.js?v=33';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=33';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=33';
+import * as api from './api.js?v=34';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=34';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=34';
 
 {
 const $ = s => document.querySelector(s);
@@ -28,6 +28,7 @@ const state = {
   seq: 0,
   list: false,
   labData: null,
+  hist: [],          // états précédents pour annuler une suppression de branche
 };
 
 const EXAMPLES = {
@@ -113,6 +114,7 @@ function status(msg, busy = false, ttl = 0) {
 function render(fit = false) {
   const g = state.graph;
   if (!g) return;
+  if (state.hist.length && state.hist[state.hist.length - 1].graph !== g) { state.hist = []; $('#undo').hidden = true; }
   const nodes = [...g.nodes.values()];
   const edges = [...g.edges.values()].filter(e => g.nodes.has(e.from) && g.nodes.has(e.to));
   state.pos = layout(nodes, edges);
@@ -328,6 +330,7 @@ function highlight() {
   $('#z-out').onclick = () => { const m = mid(); zoomAt(1 / 1.3, m.x, m.y); };
   $('#z-fit').onclick = () => fitView();
   $('#v-list').onclick = () => toggleList(true);
+  $('#undo').onclick = () => undo();
   $('#exp-svg').onclick = exportSvg;
   $('#copy-link').onclick = async () => {
     try { await navigator.clipboard.writeText(location.href); status('Lien copié', false, 2500); }
@@ -442,6 +445,9 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
     acts.push(`<button type="button" class="btn" data-act="up1">Afficher ses encadrants de thèse</button>`);
     acts.push(`<button type="button" class="btn" data-act="up">Remonter toute sa lignée</button>`);
   }
+  const anchor = n.id === g.rootId || g.focus?.includes(n.id);
+  if (!anchor) acts.push(`<button type="button" class="btn danger" data-act="prune">Supprimer cette branche</button>`);
+  if (g.nodes.size > 2) acts.push(`<button type="button" class="btn" data-act="keep">Ne garder que sa lignée</button>`);
   if (acts.length) html += `<div class="actions">${acts.join('')}</div>`;
 
   const links = [];
@@ -488,6 +494,14 @@ els.panel.addEventListener('click', async e => {
   }
   const g = state.graph, id = state.selected;
   if (act === 'root') { location.hash = 'p=' + encodeURIComponent(id); return; }
+  if (act === 'prune' || act === 'keep') {
+    const removed = act === 'prune' ? pruneBranch(id) : keepLineage(id);
+    if (act === 'prune') closePanel(); else renderPanel();
+    render(false);
+    if (state.graphKind === 'person') summarizePerson();
+    status(`${removed} personne${removed > 1 ? 's' : ''} retirée${removed > 1 ? 's' : ''} de l'arbre`, false, 5000);
+    return;
+  }
   const btn = e.target.closest('button');
   btn.disabled = true;
   try {
@@ -504,6 +518,67 @@ els.panel.addEventListener('click', async e => {
     if (!/Aucun/.test(els.status.textContent)) status('');
   } catch (err) { status(err.message || 'Erreur de chargement', false, 5000); btn.disabled = false; }
 });
+
+// ---------- suppression de branches (avec annulation) ----------
+function snapshot() {
+  const g = state.graph;
+  state.hist.push({ graph: g, nodes: new Map(g.nodes), edges: new Map(g.edges) });
+  if (state.hist.length > 30) state.hist.shift();
+  $('#undo').hidden = false;
+}
+function dropNodes(g, ids) {
+  for (const [k, e] of [...g.edges]) if (ids.has(e.from) || ids.has(e.to)) g.edges.delete(k);
+  for (const id of ids) g.nodes.delete(id);
+  if (ids.has(state.selected)) state.selected = null;
+  return ids.size;
+}
+// Retire une personne et tout ce qui n'est plus relié à la personne de départ (ou aux membres
+// du groupe) sans passer par elle : ses ancêtres propres et ses descendants.
+function pruneBranch(id) {
+  const g = state.graph;
+  snapshot();
+  const anchors = [g.rootId, ...(g.focus || [])].filter(x => x && x !== id && g.nodes.has(x));
+  const reach = new Set();
+  if (anchors.length) {
+    const adj = new Map();
+    for (const e of g.edges.values()) {
+      if (e.from === id || e.to === id) continue;
+      (adj.get(e.from) || adj.set(e.from, []).get(e.from)).push(e.to);
+      (adj.get(e.to) || adj.set(e.to, []).get(e.to)).push(e.from);
+    }
+    const q = [...anchors];
+    anchors.forEach(a => reach.add(a));
+    while (q.length) for (const m of adj.get(q.shift()) || []) if (!reach.has(m)) { reach.add(m); q.push(m); }
+  } else {
+    // graphe de laboratoire : la personne et ses descendants
+    const q = [id]; reach.add('__');
+    const sub = new Set([id]);
+    while (q.length) for (const s of g.studentsOf(q.shift())) if (!sub.has(s)) { sub.add(s); q.push(s); }
+    return dropNodes(g, sub);
+  }
+  return dropNodes(g, new Set([...g.nodes.keys()].filter(k => !reach.has(k))));
+}
+// Ne garde que la personne, tous ses ancêtres et tous ses descendants.
+function keepLineage(id) {
+  const g = state.graph;
+  snapshot();
+  const keep = new Set([id]);
+  for (const dir of ['advisorsOf', 'studentsOf']) {
+    const q = [id];
+    while (q.length) for (const m of g[dir](q.shift())) if (!keep.has(m)) { keep.add(m); q.push(m); }
+  }
+  return dropNodes(g, new Set([...g.nodes.keys()].filter(k => !keep.has(k))));
+}
+function undo() {
+  const h = state.hist.pop();
+  if (!h || h.graph !== state.graph) { state.hist = []; $('#undo').hidden = true; return; }
+  h.graph.nodes = h.nodes; h.graph.edges = h.edges;
+  $('#undo').hidden = !state.hist.length;
+  render(false);
+  if (state.graphKind === 'person') summarizePerson();
+  if (state.selected && h.graph.nodes.has(state.selected)) renderPanel();
+  status('Suppression annulée', false, 3000);
+}
 
 // ---------- vue liste ----------
 function toggleList(on) {

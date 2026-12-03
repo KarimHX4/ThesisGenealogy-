@@ -173,6 +173,8 @@ main { max-width: 1400px; margin: 0 auto; padding: 18px max(2vw, 10px) 40px; dis
 .actions { display: grid; gap: 8px; margin-top: 18px; }
 .btn { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 12px; padding: 10px 14px; min-height: 44px; cursor: pointer; font-weight: 600; text-align: left; }
 .btn:hover { border-color: var(--accent); }
+.btn.danger { color: light-dark(#a4262c, #ff8a8a); }
+.btn.danger:hover { border-color: currentColor; }
 .btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
 .links { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 16px; font-size: 14.5px; }
 .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--paper); color: var(--muted); }
