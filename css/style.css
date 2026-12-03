@@ -102,6 +102,8 @@ h1 { font: 700 clamp(28px, 4.4vw, 44px)/1.05 var(--serif); margin: 0; text-wrap:
 .kinbox ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); display: grid; gap: 2px; }
 .kinbox .who { border: 0; background: none; padding: 0; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .kinbox .who:hover { color: var(--accent); }
+.homonyms { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 4px; }
+.homonyms p { margin: 0; }
 .kinbox details summary { cursor: pointer; color: var(--accent); font-weight: 600; margin-top: 4px; }
 
 /* ---------- scène ---------- */

@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=34';
+import * as api from './api.js?v=35';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -220,6 +220,7 @@ export async function enrichWithMgp(g, limitGen = -Infinity, onProgress) {
     if (!roots.length) break;
     for (const n of roots) await extendWithMgp(g, n.id, n.gen - limitGen, done => onProgress?.(n, done)).catch(() => null);
   }
+  dedupeGraph(g);
   return g.nodes.size - before;
 }
 
@@ -359,6 +360,7 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
       await extendWithWikidata(g, rootId, up).catch(() => null);
       await extendExternal(g, -up, { mgp });
     }
+    dedupeGraph(g);
     return g;
   }
   const root = await loadPerson(g, rootId);
@@ -377,6 +379,7 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
   if (wikidata) await completeWithWikidata(g, [...g.nodes.keys()], -up, report, { mgp });
 
   if (down > 0) await addDescendants(g, root.id, down, report);
+  dedupeGraph(g);
   return g;
 }
 
@@ -505,6 +508,7 @@ export async function addAdvisors(g, id, wikidata = true, generations = Infinity
     const touched = [id, ...[...g.nodes.keys()].filter(k => !startIds.has(k))];
     await completeWithWikidata(g, touched, n.gen - generations);
   }
+  dedupeGraph(g);
   return g.nodes.size - before;
 }
 
@@ -597,15 +601,15 @@ function identityKeys(g, id) {
 
 export function findKinship(gA, gB) {
   const A = ascentDistances(gA), B = ascentDistances(gB);
+  const U = unify([gA, gB], new Set([gA.rootId, gB.rootId]));
   const index = new Map();
   for (const [id, d] of B.dist) {
-    for (const k of identityKeys(gB, id)) {
-      if (!index.has(k) || B.dist.get(index.get(k)) > d) index.set(k, id);
-    }
+    const k = U(1, id);
+    if (!index.has(k) || B.dist.get(index.get(k)) > d) index.set(k, id);
   }
   let best = [], score = Infinity;
   for (const [id, d1] of A.dist) {
-    const idB = identityKeys(gA, id).map(k => index.get(k)).find(Boolean);
+    const idB = index.get(U(0, id));
     if (!idB) continue;
     const d2 = B.dist.get(idB);
     const s = (d1 + d2) * 1000 + Math.max(d1, d2);
@@ -660,24 +664,21 @@ export function kinshipLabel(d1, d2) {
 // graphs : arbres construits par build() pour chaque membre (ascendance).
 export function mergeGroup(graphs) {
   const g = new Graph();
-  // une personne connue par IdRef dans un arbre et seulement par Wikidata dans un autre
-  const alias = new Map(); // qid -> id theses.fr
-  for (const src of graphs) for (const n of src.nodes.values()) if (n.wikidata && !n.id.startsWith('wd:')) alias.set(n.wikidata, n.id);
-  // même personne connue par le MGP dans un arbre et par Wikidata ou IdRef dans un autre
-  const mgpAlias = new Map();
-  for (const src of graphs) for (const n of src.nodes.values()) if (n.mgp && !n.id.startsWith('mgp:')) mgpAlias.set(String(n.mgp), n.id);
-  const idOf = id => {
-    if (id.startsWith('mgp:') && mgpAlias.has(id.slice(4))) id = mgpAlias.get(id.slice(4));
-    return id.startsWith('wd:') && alias.has(id.slice(3)) ? alias.get(id.slice(3)) : id;
-  };
-  for (const src of graphs) {
+  // une même personne peut porter des identifiants différents d'un arbre à l'autre
+  const U = unify(graphs, new Set(graphs.map(x => x.rootId)));
+  graphs.forEach((src, gi) => {
+    const idOf = id => U(gi, id);
     for (const n of src.nodes.values()) {
       const { gen: _g, _genSet, ...data } = n;
-      g.upsert(idOf(n.id), { ...data, id: idOf(n.id) });
+      const cid = idOf(n.id);
+      if (g.nodes.has(cid)) {
+        const to = g.nodes.get(cid);
+        for (const [k, v] of Object.entries(data)) if (k !== 'id' && (to[k] === undefined || to[k] === null || to[k] === '')) to[k] = v;
+      } else g.upsert(cid, { ...data, id: cid });
     }
-    for (const e of src.edges.values()) g.link(idOf(e.from), idOf(e.to), e.kind);
-  }
-  const members = [...new Set(graphs.map(x => idOf(x.rootId)))];
+    for (const e of src.edges.values()) { const f = idOf(e.from), t = idOf(e.to); if (f !== t) g.link(f, t, e.kind); }
+  });
+  const members = [...new Set(graphs.map((x, gi) => U(gi, x.rootId)))];
   g.focus = members;
 
   // générations : chaque parent au moins une rangée au-dessus de tous ses élèves
@@ -729,4 +730,102 @@ export function mergeGroup(graphs) {
   const comps = new Map();
   for (const m of members) { const r = find(m); if (!comps.has(r)) comps.set(r, []); comps.get(r).push(m); }
   return { graph: g, members, relations, components: [...comps.values()].sort((a, b) => b.length - a.length) };
+}
+
+// ---- Une même personne vue par plusieurs sources (theses.fr, Wikidata, MGP, DataCite)
+// Règles prudentes : identifiants identiques → même personne ; deux fiches theses.fr (IdRef)
+// différentes ne sont jamais fusionnées ; sinon nom identique (particules ignorées) ou
+// prénom et nom compatibles, avec des dates de thèse plausibles des deux côtés.
+const PARTICLES = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'von', 'van', 'der', 'den', 'di', 'da', 'del', 'della', 'd', 'y', 'e', 'of']);
+function nameTokens(name) { return normName(name).split(' ').filter(t => t && !PARTICLES.has(t)); }
+function thesisWindow(n) {
+  const ty = n.thesis && !n.thesis.enCours ? n.thesis.year : n.extThesis?.year;
+  if (ty) return [ty - 3, ty + 3];
+  if (n.born) return [n.born + 18, n.born + 48];
+  if (n.died) return [n.died - 75, n.died - 20];
+  return null;
+}
+const fromThesesFr = n => isPpnId(n.id) || n.id.startsWith('these:');
+export function samePerson(a, b) {
+  if (a.id === b.id) return true;
+  if (a.wikidata && b.wikidata) return a.wikidata === b.wikidata;
+  if (a.mgp && b.mgp) return String(a.mgp) === String(b.mgp);
+  if (a.orcid && b.orcid) return a.orcid === b.orcid;
+  if (fromThesesFr(a) && fromThesesFr(b)) return false;
+  const ta = nameTokens(a.name), tb = nameTokens(b.name);
+  if (!ta.length || !tb.length || ta[ta.length - 1] !== tb[tb.length - 1]) return false;
+  const fa = ta[0], fb = tb[0];
+  const firstOk = fa === fb || (fa.length === 1 && fb.startsWith(fa)) || (fb.length === 1 && fa.startsWith(fb));
+  if (!firstOk) return false;
+  const exact = ta.join(' ') === tb.join(' ');
+  const ya = thesisWindow(a), yb = thesisWindow(b);
+  if (ya && yb) return ya[0] <= yb[1] && yb[0] <= ya[1] && (exact || ta.length === tb.length || Math.abs(ta.length - tb.length) === 1);
+  // dates inconnues d'un côté : seulement un nom identique, et jamais pour une fiche theses.fr
+  return exact && !fromThesesFr(a) && !fromThesesFr(b);
+}
+const idPriority = id => (isPpnId(id) ? 0 : id.startsWith('these:') ? 1 : id.startsWith('wd:') ? 2 : id.startsWith('mgp:') ? 3 : id.startsWith('orcid:') ? 4 : 5);
+
+// Regroupe les nœuds de plusieurs graphes qui désignent la même personne ;
+// retourne (indice du graphe, id) → identifiant retenu.
+export function unify(graphs, keep = new Set()) {
+  const parent = new Map();
+  const find = k => { while (parent.get(k) !== k) { parent.set(k, parent.get(parent.get(k))); k = parent.get(k); } return k; };
+  const union = (a, b) => { a = find(a); b = find(b); if (a !== b) parent.set(a, b); };
+  const all = [];
+  graphs.forEach((g, gi) => { for (const n of g.nodes.values()) { const k = gi + '|' + n.id; parent.set(k, k); all.push({ k, n }); } });
+  const byKey = new Map();
+  for (const { k, n } of all) {
+    for (const key of [n.id, n.wikidata && 'wd:' + n.wikidata, n.mgp && 'mgp:' + n.mgp, n.orcid && 'orcid:' + n.orcid]) {
+      if (!key) continue;
+      if (byKey.has(key)) union(k, byKey.get(key)); else byKey.set(key, k);
+    }
+  }
+  const byLast = new Map();
+  for (const x of all) {
+    const t = nameTokens(x.n.name);
+    if (!t.length) continue;
+    const l = t[t.length - 1];
+    if (!byLast.has(l)) byLast.set(l, []);
+    byLast.get(l).push(x);
+  }
+  for (const list of byLast.values()) {
+    if (list.length > 300) continue;
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      if (find(list[i].k) !== find(list[j].k) && samePerson(list[i].n, list[j].n)) union(list[i].k, list[j].k);
+    }
+  }
+  const groups = new Map();
+  for (const { k, n } of all) { const r = find(k); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(n.id); }
+  const canon = new Map();
+  for (const ids of groups.values()) {
+    const best = ids.find(id => keep.has(id)) || [...ids].sort((x, y) => idPriority(x) - idPriority(y))[0];
+    for (const id of ids) canon.set(id, best);
+  }
+  return (gi, id) => canon.get(id) ?? canon.get(find(gi + '|' + id)) ?? id;
+}
+
+// Fusionne dans un graphe les nœuds qui désignent la même personne.
+export function dedupeGraph(g) {
+  const keep = new Set([g.rootId, ...(g.focus || [])].filter(Boolean));
+  const U = unify([g], keep);
+  let merged = 0;
+  for (const id of [...g.nodes.keys()]) {
+    const c = U(0, id);
+    if (c === id || !g.nodes.has(c)) continue;
+    const from = g.nodes.get(id), to = g.nodes.get(c);
+    for (const [k, v] of Object.entries(from)) {
+      if (k === 'id' || k === 'gen' || k === '_genSet') continue;
+      if (to[k] === undefined || to[k] === null || to[k] === '' || (Array.isArray(to[k]) && !to[k].length)) to[k] = v;
+    }
+    to.gen = Math.min(to.gen, from.gen);
+    for (const [k, e] of [...g.edges]) {
+      if (e.from !== id && e.to !== id) continue;
+      g.edges.delete(k);
+      const f = e.from === id ? c : e.from, t = e.to === id ? c : e.to;
+      if (f !== t) g.link(f, t, e.kind);
+    }
+    g.nodes.delete(id);
+    merged++;
+  }
+  return merged;
 }

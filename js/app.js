@@ -1,6 +1,6 @@
-import * as api from './api.js?v=34';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=34';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=34';
+import * as api from './api.js?v=35';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=35';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=35';
 
 {
 const $ = s => document.querySelector(s);
@@ -28,6 +28,7 @@ const state = {
   seq: 0,
   list: false,
   labData: null,
+  groupAlts: [],     // homonymes possibles pour les noms d'un groupe
   hist: [],          // états précédents pour annuler une suppression de branche
 };
 
@@ -889,7 +890,18 @@ function choose(i) {
 }
 
 function personItems(res) {
-  return (res.personnes || []).map(p => {
+  // theses.fr garde parfois, à côté de la fiche IdRef d'une personne, des fiches sans identifiant
+  // pour ses rôles de jury ou de direction : on ne garde une fiche sans IdRef que si la personne
+  // y est autrice d'une thèse qui n'est pas déjà rattachée à une fiche IdRef du même nom.
+  const all = res.personnes || [];
+  const withIdref = all.filter(p => p.has_idref);
+  const kept = all.filter(p => {
+    if (p.has_idref) return true;
+    if (!(p.roles?.['Auteur / Autrice'] > 0)) return false;
+    const twin = withIdref.find(q => norm(api.fullName(q)) === norm(api.fullName(p)));
+    return !(twin && (p.theses || []).every(t => (twin.theses || []).includes(t)));
+  });
+  return kept.map(p => {
     const r = p.roles || {};
     const aut = r['Auteur / Autrice'] || 0, dir = r['Directeur / Directrice'] || 0;
     const roles = [aut ? `${aut} thèse${aut > 1 ? 's' : ''}` : '', dir ? `${dir} thèse${dir > 1 ? 's' : ''} dirigée${dir > 1 ? 's' : ''}` : ''].filter(Boolean).join(', ');
@@ -1247,16 +1259,17 @@ els.grpform.addEventListener('submit', async e => {
   status(`Recherche des ${names.length} personnes…`, true);
   const notes = [];
   const ids = [];
+  state.groupAlts = [];
   await Promise.all(names.map(async (name, i) => {
     if (isPpnText(name)) { ids[i] = name.trim().toUpperCase(); return; }
     if (groupPicked.has(norm(name))) { ids[i] = groupPicked.get(norm(name)); return; }
     try {
       const its = await personSuggestions(name, 8);
-      const exact = its.find(x => norm(x.title) === norm(name));
-      const it = exact || its[0];
-      if (!it) { notes.push(`« ${name} » introuvable sur theses.fr`); return; }
-      if (!exact) notes.push(`« ${name} » → ${it.title} (correspondance approchée)`);
-      else if (its.filter(x => norm(x.title) === norm(name)).length > 1) notes.push(`« ${name} » : plusieurs homonymes, le premier a été retenu`);
+      const exacts = its.filter(x => norm(x.title) === norm(name));
+      const it = exacts[0] || its[0];
+      if (!it) { notes.push(`« ${name} » introuvable sur theses.fr ni sur Wikidata`); return; }
+      if (!exacts.length) notes.push(`« ${name} » → ${it.title} (correspondance approchée)`);
+      if (exacts.length > 1) state.groupAlts.push({ name, chosen: it.id, options: exacts.map(x => ({ id: x.id, title: x.title, meta: x.meta })) });
       ids[i] = it.id;
     } catch (err) { notes.push(`« ${name} » : ${err.message}`); }
   }));
@@ -1300,6 +1313,14 @@ async function showGroup(ids) {
     els.summary.innerHTML = '';
     return;
   }
+  // les lignées anciennes se rejoignent souvent dans le Mathematics Genealogy Project
+  if (els.wd.checked) {
+    for (const g of graphs) {
+      await enrichWithMgp(g, -Infinity, (n, done) => { if (seq === state.seq) status(`Mathematics Genealogy Project : lignée de ${n.name}, ${done} fiche${done > 1 ? 's' : ''} lue${done > 1 ? 's' : ''}…`, true); });
+      if (seq !== state.seq) return;
+    }
+    status('');
+  }
   // ordre de la liste d'origine
   graphs.sort((a, b) => ids.indexOf(a.rootId) - ids.indexOf(b.rootId));
   const res = mergeGroup(graphs);
@@ -1336,9 +1357,25 @@ ${linked.length ? linked.map((c, i) => `<p>${linked.length > 1 ? `Famille ${i + 
 ${alone.length && linked.length ? `<p>Sans lien connu avec le reste du groupe : ${alone.map(who).join(', ')}</p>` : ''}
 ${relations.length ? `<ul>${shown.map(sentence).join('')}</ul>${more.length ? `<details><summary>Voir les ${more.length} autres liens</summary><ul>${more.map(sentence).join('')}</ul></details>` : ''}` : ''}
 ${notes.length ? `<p>${notes.map(esc).join(' · ')}</p>` : ''}
+${homonymsHtml(members)}
 </div>`;
 }
+function homonymsHtml(members) {
+  const alts = (state.groupAlts || []).filter(a => members.includes(a.chosen) || state.groupRes?.graph.nodes.has(a.chosen));
+  if (!alts.length) return '';
+  return `<div class="homonyms"><p><b>Homonymes :</b> vérifiez que la bonne personne a été retenue.</p><ul>${alts.map(a => `<li>« ${esc(a.name)} » : ${a.options.map(o =>
+    o.id === a.chosen ? `<b>${esc(o.meta || o.title)}</b> (retenu)` : `<button type="button" class="who" data-swap="${esc(a.chosen)}|${esc(o.id)}">${esc(o.meta || o.title)}</button>`).join(' · ')}</li>`).join('')}</ul></div>`;
+}
 els.summary.addEventListener('click', e => {
+  const sw = e.target.closest('[data-swap]');
+  if (sw) {
+    const [from, to] = sw.dataset.swap.split('|');
+    const h = new URLSearchParams(location.hash.slice(1));
+    const list = (h.get('groupe') || '').split(',').map(x => (x === from ? to : x));
+    for (const a of state.groupAlts) if (a.chosen === from) a.chosen = to;
+    location.hash = 'groupe=' + list.map(encodeURIComponent).join(',');
+    return;
+  }
   const b = e.target.closest('[data-go]');
   if (!b || !state.graph?.nodes.has(b.dataset.go)) return;
   select(b.dataset.go); centerOn(b.dataset.go);
