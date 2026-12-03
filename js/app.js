@@ -1,6 +1,6 @@
-import * as api from './api.js?v=26';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=26';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=26';
+import * as api from './api.js?v=27';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=27';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=27';
 
 {
 const $ = s => document.querySelector(s);
@@ -622,7 +622,7 @@ async function showPerson(id) {
     if (els.wd.checked && [...g.nodes.values()].some(n => n.mgp && !g.advisorsOf(n.id).length)) {
       status('Mathematics Genealogy Project : recherche d\'ancêtres supplémentaires (jusqu\'à une minute)…', true);
       const added = await enrichWithMgp(g, -genValue(els.up), (n, done) => {
-        if (seq === state.seq) status(`Mathematics Genealogy Project : lignée de ${n.name}, ${done} fiches lues…`, true);
+        if (seq === state.seq) status(`Mathematics Genealogy Project : lignée de ${n.name}, ${done} fiche${done > 1 ? 's' : ''} lue${done > 1 ? 's' : ''}…`, true);
       });
       if (seq !== state.seq || state.graph !== g) return;
       if (added) { render(false); summarizePerson(); if (state.selected) renderPanel(); }
