@@ -464,8 +464,13 @@ export async function wikidataSearchPersons(q, limit = 4) {
   // les personnes connues en premier (« newton » → Isaac Newton)
   const sr = `${q.replace(/["\\]/g, ' ')} haswbstatement:P31=Q5`;
   const url = `${WD_API}?action=query&list=search&srsearch=${encodeURIComponent(sr)}&srnamespace=0&srlimit=15&format=json&origin=*`;
-  const r = await memo('wds:' + q, () => getJSON(url)).catch(() => null);
-  const ids = (r?.query?.search || []).map(x => x.title).filter(t => /^Q\d+$/.test(t));
+  // + recherche par début de libellé, pour un nom en cours de frappe (« Isaac New »)
+  const urlPrefix = `${WD_API}?action=wbsearchentities&search=${encodeURIComponent(q)}&language=fr&uselang=fr&type=item&limit=15&format=json&origin=*`;
+  const [r, rp] = await Promise.all([
+    memo('wds:' + q, () => getJSON(url)).catch(() => null),
+    memo('wdp:' + q, () => getJSON(urlPrefix)).catch(() => null),
+  ]);
+  const ids = [...new Set([...(r?.query?.search || []).map(x => x.title), ...(rp?.search || []).map(x => x.id)])].filter(t => /^Q\d+$/.test(t)).slice(0, 40);
   const infos = await wikidataEntities(ids).catch(() => []);
   const byId = new Map(infos.map(i => [i.qid, i]));
   return ids.map(id => byId.get(id)).filter(i => i && i.human && i.academic).slice(0, limit);
