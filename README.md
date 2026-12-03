@@ -18,7 +18,8 @@ Page web statique qui construit l'**arbre généalogique académique** d'un doct
 | --- | --- |
 | [theses.fr](https://theses.fr) (API de l'Abes) | Source principale : thèses françaises soutenues depuis 1985 et thèses en préparation, personnes et leurs rôles (auteur, directeur…), partenaires de recherche (laboratoires). |
 | [Wikidata](https://www.wikidata.org) | Complément pour les générations anciennes (thèses avant 1985) ou étrangères, via la propriété *directeur de thèse* (P184). Rattachement certain par l'identifiant IdRef (P269) ; sinon par nom exact, signalé « à vérifier ». |
-| [IdRef](https://www.idref.fr) | Complément pour retrouver un laboratoire par son intitulé officiel ou son sigle. |
+| [Sudoc](https://www.sudoc.abes.fr) et [IdRef](https://www.idref.fr) (Abes) | Thèses antérieures à 1985 (thèses d'État, de 3e cycle) : la notice Sudoc donne la thèse et, quand elle le précise, son directeur ; IdRef liste les thèses dirigées par chacun. IdRef sert aussi à retrouver les laboratoires. |
+| `data/archives.json` | Liens d'encadrement relevés à la main dans des documents fiables (notices de titres et travaux, hommages publiés par les observatoires), chacun avec sa source. On peut y ajouter des lignes sur le même modèle. |
 
 Toutes les requêtes partent directement du navigateur : il n'y a aucun serveur à faire tourner.
 
@@ -35,7 +36,7 @@ python3 -m http.server 8000
 
 ## Limites
 
-- theses.fr ne recense les thèses qu'à partir de 1985 : au-delà, l'arbre dépend de ce que contient Wikidata.
+- theses.fr ne recense les thèses qu'à partir de 1985 : au-delà, l'arbre dépend du Sudoc (quand la notice nomme le directeur, ce qui est rare pour les thèses d'État des années 1960), de Wikidata et des archives citées.
 - Les homonymes et les fiches personnes non liées à IdRef peuvent couper une lignée ; la fiche de chaque personne permet de relancer la recherche (« Chercher ses directeurs de thèse »).
 - Pour un laboratoire, les 3 000 premières thèses sont analysées.
 
