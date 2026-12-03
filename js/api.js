@@ -460,9 +460,12 @@ export async function wikidataEntities(qids) {
   return Object.values(r?.entities || {}).filter(e => !e.missing).map(entityInfo);
 }
 export async function wikidataSearchPersons(q, limit = 4) {
-  const url = `${WD_API}?action=wbsearchentities&search=${encodeURIComponent(q)}&language=fr&uselang=fr&type=item&limit=15&format=json&origin=*`;
+  // recherche plein texte limitée aux êtres humains : tolère les fautes de frappe et classe
+  // les personnes connues en premier (« newton » → Isaac Newton)
+  const sr = `${q.replace(/["\\]/g, ' ')} haswbstatement:P31=Q5`;
+  const url = `${WD_API}?action=query&list=search&srsearch=${encodeURIComponent(sr)}&srnamespace=0&srlimit=15&format=json&origin=*`;
   const r = await memo('wds:' + q, () => getJSON(url)).catch(() => null);
-  const ids = (r?.search || []).map(x => x.id);
+  const ids = (r?.query?.search || []).map(x => x.title).filter(t => /^Q\d+$/.test(t));
   const infos = await wikidataEntities(ids).catch(() => []);
   const byId = new Map(infos.map(i => [i.qid, i]));
   return ids.map(id => byId.get(id)).filter(i => i && i.human && i.academic).slice(0, limit);

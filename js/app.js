@@ -1,6 +1,6 @@
-import * as api from './api.js?v=31';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=31';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=31';
+import * as api from './api.js?v=32';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=32';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=32';
 
 {
 const $ = s => document.querySelector(s);
@@ -845,6 +845,7 @@ async function personSuggestions(q, max = 8) {
   ]);
   const items = personItems(res).filter(it => nameMatches(it.title, q));
   for (const it of personItems(res2)) if (nameMatches(it.title, q) && !items.some(i => i.id === it.id)) items.push(it);
+  const rich = items.length;
   for (const c of comp) {
     if (items.some(i => i.id === c.id) || !nameMatches(c.suggestion, q)) continue;
     items.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id, hash: 'p=' + encodeURIComponent(c.id) });
@@ -857,7 +858,9 @@ async function personSuggestions(q, max = 8) {
     id: 'wd:' + w.qid,
     hash: 'p=' + encodeURIComponent('wd:' + w.qid),
   }));
-  return [...items.slice(0, max - wdItems.length), ...wdItems];
+  // ordre : fiches theses.fr détaillées, puis Wikidata, puis simples suggestions theses.fr
+  const out = [...items.slice(0, rich), ...wdItems, ...items.slice(rich)];
+  return out.slice(0, Math.max(max, rich + wdItems.length));
 }
 
 async function suggestPersons(q, auto = false) {
