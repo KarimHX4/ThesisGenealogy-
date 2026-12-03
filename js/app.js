@@ -1,6 +1,6 @@
-import * as api from './api.js?v=37';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=37';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=37';
+import * as api from './api.js?v=38';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=38';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=38';
 
 {
 const $ = s => document.querySelector(s);
@@ -119,7 +119,7 @@ function starOf(n) {
   const f = fameOf(n);
   if (!f || (!f.awards.length && !f.eponyms)) return null;
   const why = [f.awards.map(a => a.label + (a.year ? ` (${a.year})` : '')).join(', '), f.eponyms ? `${f.eponyms} objet${f.eponyms > 1 ? 's' : ''} scientifique${f.eponyms > 1 ? 's' : ''} à son nom` : ''].filter(Boolean).join(' · ');
-  return { manual: false, badge: f.awards[0]?.short || '★', why };
+  return { manual: false, badge: f.awards[0]?.short || `★ ${f.eponyms}`, why };
 }
 let fameBusy = false;
 async function loadFame() {
