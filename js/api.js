@@ -312,9 +312,10 @@ export async function wikidataAdvisorsByIdref(idrefs) {
   const list = [...new Set(idrefs)].filter(x => /^\d{8}[\dX]$/i.test(x));
   for (let i = 0; i < list.length; i += 60) {
     const chunk = list.slice(i, i + 60);
-    const r = await sparql(`SELECT ?idref ?p ?adv ?advLabel ?advIdref WHERE {
+    const r = await sparql(`SELECT ?idref ?p ?mgp ?adv ?advLabel ?advIdref WHERE {
       VALUES ?idref { ${chunk.map(x => `"${x}"`).join(' ')} }
       ?p wdt:P269 ?idref .
+      OPTIONAL { ?p wdt:P549 ?mgp }
       OPTIONAL { ?p wdt:P184 ?adv .
         OPTIONAL { ?adv wdt:P269 ?advIdref }
         OPTIONAL { ?adv rdfs:label ?advLabel . FILTER(LANG(?advLabel) = "fr") }
@@ -324,7 +325,7 @@ export async function wikidataAdvisorsByIdref(idrefs) {
     } LIMIT 2000`);
     for (const b of r?.results?.bindings || []) {
       const id = val(b, 'idref');
-      const cur = out.get(id) || { qid: qid(val(b, 'p')), advisors: [] };
+      const cur = out.get(id) || { qid: qid(val(b, 'p')), mgp: val(b, 'mgp'), advisors: [] };
       const a = qid(val(b, 'adv'));
       if (a && !cur.advisors.some(x => x.qid === a)) cur.advisors.push({ qid: a, label: val(b, 'advLabel2') || val(b, 'advLabel') || a, idref: val(b, 'advIdref') });
       out.set(id, cur);
@@ -340,4 +341,65 @@ export async function wikidataInfo(q) {
   } LIMIT 1`);
   const b = r?.results?.bindings?.[0] || {};
   return { born: yearOf(val(b, 'born')), died: yearOf(val(b, 'died')), mgp: val(b, 'mgp') };
+}
+
+// ---------- DataCite : thèses à DOI (monde entier) avec leurs encadrants déclarés ----------
+// Les établissements qui attribuent un DOI à leurs thèses y déclarent le ou les encadrants
+// (contributorType « Supervisor »). Source institutionnelle, interrogeable directement (CORS).
+const DATACITE = 'https://api.datacite.org/dois';
+const limitDc = limiter(2);
+const firstToken = s => norm(s).split(/[\s\-.]+/).filter(Boolean)[0] || '';
+const NOT_DOCTORAL = /master|bachelor|licen|maestr|m[ée]moire|diplom|magister|undergrad|msc|m\.sc|mphil/i;
+
+export async function dataciteDissertations(nom, prenom) {
+  const fam = (nom || '').replace(/["\\]/g, '').trim();
+  const giv = firstToken(prenom).replace(/[^a-z]/g, '');
+  if (!fam || !giv) return [];
+  const q = `types.resourceTypeGeneral:Dissertation AND contributors.contributorType:Supervisor AND creators.familyName:"${fam}" AND creators.givenName:${giv}*`;
+  const r = await memo('dc:' + q, () => limitDc(() => getJSON(`${DATACITE}?query=${encodeURIComponent(q)}&page[size]=25`)));
+  const out = [];
+  for (const d of r?.data || []) {
+    const a = d.attributes || {};
+    if (NOT_DOCTORAL.test(a.types?.resourceType || '')) continue;
+    const creator = (a.creators || []).find(c => norm(c.familyName || '') === norm(fam) && firstToken(c.givenName || '') .startsWith(giv));
+    if (!creator) continue;
+    const orcidOf = p => (p.nameIdentifiers || []).find(x => /orcid/i.test(x.nameIdentifierScheme || ''))?.nameIdentifier?.trim().replace(/^https?:\/\/orcid.org\//, '') || null;
+    const supervisors = (a.contributors || []).filter(c => c.contributorType === 'Supervisor' && (c.familyName || c.name))
+      .map(c => {
+        let family = c.familyName, given = c.givenName;
+        if (!family && c.name?.includes(',')) [family, given] = c.name.split(',').map(x => x.trim());
+        return { family: (family || c.name || '').trim(), given: (given || '').trim(), orcid: orcidOf(c) };
+      });
+    if (!supervisors.length) continue;
+    out.push({
+      doi: d.id, titre: a.titles?.[0]?.title || '', year: +a.publicationYear || null,
+      publisher: typeof a.publisher === 'string' ? a.publisher : a.publisher?.name || '',
+      orcid: orcidOf(creator), supervisors,
+    });
+  }
+  return out;
+}
+
+// ---------- Mathematics Genealogy Project (via le serveur public de Geneagrapher) ----------
+// Base de référence pour les mathématiques, la physique et l'astronomie. On l'interroge
+// seulement pour des personnes dont l'identifiant MGP est connu (Wikidata P549).
+export function mgpAncestors(mgpId, timeout = 20000) {
+  if (MOCK) return Promise.resolve(MOCK('mgp:' + mgpId));
+  return memo('mgp:' + mgpId, () => new Promise((resolve, reject) => {
+    let ws;
+    const t = setTimeout(() => { try { ws.close(); } catch { /* fermé */ } reject(new Error('MGP ne répond pas')); }, timeout);
+    try { ws = new WebSocket('wss://ggrphr.davidalber.net'); } catch (e) { clearTimeout(t); reject(e); return; }
+    ws.onopen = () => ws.send(JSON.stringify({
+      kind: 'build-graph', options: { reportingCallback: false },
+      startNodes: [{ recordId: +mgpId, getAdvisors: true, getDescendants: false }],
+    }));
+    ws.onmessage = ev => {
+      let res; try { res = JSON.parse(ev.data); } catch { return; }
+      if (res.kind !== 'graph') return;
+      clearTimeout(t); ws.close();
+      const p = res.payload || {};
+      resolve(p.nodes || p);
+    };
+    ws.onerror = () => { clearTimeout(t); reject(new Error('MGP injoignable')); };
+  }));
 }

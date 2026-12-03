@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=22';
+import * as api from './api.js?v=23';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -167,6 +167,7 @@ async function addWikidataAdvisors(g, ids) {
     const w = wd.get(id);
     if (!w) continue;
     if (!n.wikidata) { n.wikidata = w.qid; n.wdMatch = 'idref'; }
+    if (w.mgp && !n.mgp) n.mgp = w.mgp;
     const known = g.advisorsOf(id);
     const names = new Set(known.map(a => normName(g.nodes.get(a)?.name)));
     for (const a of w.advisors) {
@@ -205,6 +206,121 @@ async function completeWithWikidata(g, startIds, limitGen = -Infinity, report) {
   report?.('Lignées anciennes sur Wikidata…');
   const roots = [...g.nodes.values()].filter(n => n.gen > limitGen && !g.advisorsOf(n.id).length && !n.wdDone);
   await Promise.all(roots.map(n => { n.wdDone = true; return extendWithWikidata(g, n.id, n.gen - limitGen).catch(() => null); }));
+  // thèses soutenues à l'étranger : DataCite et Mathematics Genealogy Project
+  report?.('Thèses étrangères (DataCite, Mathematics Genealogy Project)…');
+  await extendExternal(g, limitGen);
+}
+
+// ---- Sources pour les thèses étrangères
+const nameKey = (family, given) => normName(`${given} ${family}`);
+function findByName(g, family, given) {
+  const k = nameKey(family, given);
+  for (const n of g.nodes.values()) if (normName(n.name) === k) return n.id;
+  return null;
+}
+// Première année d'activité connue (pour vérifier qu'une thèse trouvée par le nom est plausible)
+function firstKnownYear(n) {
+  const ys = [...(n.directed || []), ...(n.theses || [])].map(t => t.year).filter(Boolean);
+  return ys.length ? Math.min(...ys) : null;
+}
+
+// DataCite : thèse à DOI de la personne, retrouvée par son nom, avec ses encadrants déclarés.
+// Retenue seulement si une seule thèse (ou des versions d'une même thèse) correspond
+// et si son année est compatible avec ce que l'on sait déjà de la personne.
+async function extendWithDataCite(g, id) {
+  const n = g.nodes.get(id);
+  if (!n || n.dcDone || !n.nom || !n.prenom) return [];
+  n.dcDone = true;
+  let found = await api.dataciteDissertations(n.nom, n.prenom).catch(() => []);
+  const limit = firstKnownYear(n);
+  if (limit) found = found.filter(d => !d.year || d.year <= limit + 1);
+  const theses = new Map();
+  for (const d of found) {
+    const k = normName(d.titre) || d.doi;
+    if (!theses.has(k)) theses.set(k, d);
+  }
+  if (theses.size !== 1) return [];
+  const d = [...theses.values()][0];
+  if (!n.thesis || n.source !== 'theses' || !(n.theses || []).length) {
+    n.thesis = { id: null, doi: d.doi, titre: d.titre, year: d.year, date: d.year ? String(d.year) : '', etab: d.publisher, discipline: '', directeurs: [], auteurs: [], external: 'DataCite' };
+  }
+  n.extThesis = d;
+  if (d.orcid && !n.orcid) n.orcid = d.orcid;
+  const added = [];
+  for (const sup of d.supervisors) {
+    const pid = findByName(g, sup.family, sup.given) || (sup.orcid ? 'orcid:' + sup.orcid : 'dc:' + nameKey(sup.family, sup.given));
+    const fresh = !g.nodes.has(pid);
+    if (fresh) {
+      g.upsert(pid, { name: `${sup.given} ${sup.family}`.trim(), nom: sup.family, prenom: sup.given, orcid: sup.orcid, source: 'datacite', loaded: true });
+      g.setGen(pid, n.gen - 1);
+      added.push(pid);
+    }
+    g.link(pid, id, 'datacite');
+  }
+  return added;
+}
+
+// Mathematics Genealogy Project : toute l'ascendance d'une personne dont l'identifiant MGP est connu.
+async function extendWithMgp(g, id, maxDepth = Infinity) {
+  const n = g.nodes.get(id);
+  if (!n?.mgp || n.mgpDone) return [];
+  n.mgpDone = true;
+  const recs = await api.mgpAncestors(n.mgp).catch(() => null);
+  if (!recs) return [];
+  const rec = k => recs[k] || recs[String(k)];
+  const idOf = new Map([[String(n.mgp), id]]);
+  for (const m of g.nodes.values()) if (m.mgp) idOf.set(String(m.mgp), m.id);
+  const added = [];
+  let frontier = [String(n.mgp)];
+  const depth = new Map([[String(n.mgp), 0]]);
+  while (frontier.length) {
+    const next = [];
+    for (const k of frontier) {
+      const r = rec(k);
+      const sid = idOf.get(k);
+      if (!r || depth.get(k) >= maxDepth) continue;
+      const s = g.nodes.get(sid);
+      if (s && !s.thesis && r.year) s.thesis = { titre: '', year: r.year, date: String(r.year), etab: r.institution || '', directeurs: [], auteurs: [], external: 'MGP' };
+      for (const a of r.advisors || []) {
+        const ak = String(a);
+        const ar = rec(ak);
+        if (!idOf.has(ak)) {
+          const byName = ar && findByName(g, ar.name, '');
+          idOf.set(ak, byName || 'mgp:' + ak);
+        }
+        const aid = idOf.get(ak);
+        if (!g.nodes.has(aid)) {
+          g.upsert(aid, { name: ar?.name || 'MGP ' + ak, mgp: ak, source: 'mgp', loaded: true,
+            thesis: ar?.year ? { titre: '', year: ar.year, date: String(ar.year), etab: ar.institution || '', directeurs: [], auteurs: [], external: 'MGP' } : null });
+          g.setGen(aid, (s?.gen ?? 0) - 1);
+          added.push(aid);
+        } else if (!g.nodes.get(aid).mgp) g.nodes.get(aid).mgp = ak;
+        g.link(aid, sid, 'mgp');
+        if (!depth.has(ak)) { depth.set(ak, depth.get(k) + 1); next.push(ak); }
+      }
+    }
+    frontier = next;
+  }
+  return added;
+}
+
+// Pour chaque personne sans encadrant connu : MGP (si identifiant connu), puis DataCite,
+// puis Wikidata pour les encadrants nouvellement trouvés ; quelques tours au plus.
+async function extendExternal(g, limitGen = -Infinity) {
+  for (let round = 0; round < 4; round++) {
+    const roots = [...g.nodes.values()].filter(n => n.gen > limitGen && !g.advisorsOf(n.id).length);
+    if (!roots.length) break;
+    const added = [];
+    await Promise.all(roots.map(async n => {
+      added.push(...await extendWithMgp(g, n.id, n.gen - limitGen).catch(() => []));
+      if (!g.advisorsOf(n.id).length) added.push(...await extendWithDataCite(g, n.id).catch(() => []));
+      if (!g.advisorsOf(n.id).length && !n.wdDone && n.source !== 'theses') {
+        n.wdDone = true;
+        await extendWithWikidata(g, n.id, n.gen - limitGen).catch(() => null);
+      }
+    }));
+    if (!added.length) break;
+  }
 }
 
 /**
@@ -339,8 +455,11 @@ export async function addDescendants(g, id, depth = Infinity, report) {
 export async function addAdvisors(g, id, wikidata = true, generations = Infinity) {
   const before = g.nodes.size;
   const n = g.nodes.get(id);
-  if (n.source === 'wikidata') {
-    await extendWithWikidata(g, id, generations).catch(() => null);
+  if (n.source !== 'theses') {
+    if (n.source === 'wikidata') await extendWithWikidata(g, id, generations).catch(() => null);
+    if (!g.advisorsOf(id).length) await extendWithMgp(g, id, generations).catch(() => null);
+    if (!g.advisorsOf(id).length) await extendWithDataCite(g, id).catch(() => null);
+    if (!g.advisorsOf(id).length && !n.wdDone) { n.wdDone = true; await extendWithWikidata(g, id, generations).catch(() => null); }
     n.upExpanded = true;
     return g.nodes.size - before;
   }

@@ -1,6 +1,6 @@
-import * as api from './api.js?v=22';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=22';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=22';
+import * as api from './api.js?v=23';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=23';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=23';
 
 {
 const $ = s => document.querySelector(s);
@@ -57,7 +57,8 @@ function discKey(d) {
   if (/lettre|litter|histoire|philo|linguist|langue|sociolog|anthropo|psycho|geograph|art|musi|archeo|education|information et communication|etudes|civilisation|sciences humaines|sciences sociales|ethnolog|demograph|cinema|theatre|patrimoine/.test(s)) return 'let';
   return 'sci';
 }
-const discColor = (n) => n.source === 'wikidata' ? 'var(--d-autre)' : `var(--d-${discKey(n.thesis?.discipline)})`;
+const SOURCE_LABEL = { theses: 'theses.fr', wikidata: 'Wikidata', datacite: 'DataCite', mgp: 'Math. Genealogy' };
+const discColor = (n) => n.source !== 'theses' ? 'var(--d-autre)' : `var(--d-${discKey(n.thesis?.discipline)})`;
 
 // ---------- mesure et coupe des textes ----------
 const ctx = document.createElement('canvas').getContext('2d');
@@ -91,6 +92,7 @@ function lifespan(n) {
 }
 function metaLine(n) {
   if (n.source === 'wikidata') return [lifespan(n), 'Wikidata'].filter(Boolean).join(' · ');
+  if (n.source !== 'theses') return [n.thesis?.year, shortEtab(n.thesis?.etab), SOURCE_LABEL[n.source]].filter(Boolean).join(' · ');
   const t = n.thesis;
   if (!t) return n.loaded ? 'Thèse hors theses.fr' : '';
   return [t.year, shortEtab(t.etab)].filter(Boolean).join(' · ');
@@ -133,7 +135,7 @@ function render(fit = false) {
 
   const nSvg = nodes.map(n => {
     const p = P.get(n.id);
-    const cls = ['node', n.source === 'wikidata' ? 'wikidata' : '', n.id === g.rootId || g.focus?.includes(n.id) ? 'focus' : '', n.id === state.selected ? 'sel' : ''].join(' ');
+    const cls = ['node', n.source !== 'theses' ? 'wikidata' : '', n.id === g.rootId || g.focus?.includes(n.id) ? 'focus' : '', n.id === state.selected ? 'sel' : ''].join(' ');
     const badge = n.nbDoctorants ? `${n.nbDoctorants} doct.` : '';
     const enCours = n.thesis?.enCours;
     const nameMax = NODE_W - 42 - (enCours ? 58 : 0);
@@ -371,7 +373,7 @@ function renderPanel() {
   const gl = state.graphKind === 'person' ? genSingular(n.gen) : '';
   const tags = [
     gl && `<span class="tag">${esc(gl)}</span>`,
-    n.source === 'wikidata' ? '<span class="tag">Wikidata</span>' : '<span class="tag">theses.fr</span>',
+    `<span class="tag">${esc(SOURCE_LABEL[n.source] || n.source)}</span>`,
     t?.enCours ? '<span class="tag acc">Thèse en cours</span>' : '',
   ].filter(Boolean).join(' ');
 
@@ -379,7 +381,7 @@ function renderPanel() {
 <h3>${esc(n.name || '?')}</h3><p class="sub">${tags}${lifespan(n) ? ' · ' + esc(lifespan(n)) : ''}</p>`;
 
   if (t) {
-    html += `<h4>${t.enCours ? 'Thèse en préparation' : 'Thèse'}</h4>
+    html += `<h4>${t.enCours ? 'Thèse en préparation' : 'Thèse'}${t.external ? ` <small class="tag">${esc(t.external)}</small>` : ''}</h4>
 <p class="titre">${esc(t.titre || 'Titre non renseigné')}</p>
 <dl>
 ${t.discipline ? `<dt>Discipline</dt><dd>${esc(t.discipline)}</dd>` : ''}
@@ -402,6 +404,8 @@ ${t.etab ? `<dt>Établissement</dt><dd>${esc(t.etab)}</dd>` : ''}
       const k = g.edges.get(a.id + '>' + n.id)?.kind;
       if (k === 'manual') return ` <small class="tag acc">ajouté</small> <button type="button" class="plink rm" data-rm="${esc(a.id)}">Retirer</button>`;
       if (k === 'wikidata' || k === 'probable') return ' <small class="tag">Wikidata</small>';
+      if (k === 'datacite') return ' <small class="tag">DataCite</small>';
+      if (k === 'mgp') return ' <small class="tag">Math. Genealogy</small>';
       return '';
     };
     html += `<h4>Encadrement de la thèse</h4><ul>${advisors.map(a => `<li>${personButton(a.id, a.name)}${kindTag(a)}</li>`).join('')}
@@ -411,6 +415,9 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
     html += `<div class="addenc"><button type="button" class="plink" data-act="addenc">+ Ajouter un encadrant ou une encadrante</button>
 <div class="addenc-form" hidden><label for="enc-in" class="sr-only">Encadrant à ajouter</label><input id="enc-in" type="search" placeholder="Prénom et nom de l'encadrant" autocomplete="off"><ul id="enc-s" class="suggest" role="listbox" hidden></ul>
 <p class="sub">Pour un co-encadrant absent de theses.fr. L'ajout est gardé dans ce navigateur.</p></div></div>`;
+  }
+  if (n.extThesis && advisors.some(a => g.edges.get(a.id + '>' + n.id)?.kind === 'datacite')) {
+    html += `<p class="warn">Thèse retrouvée dans DataCite d'après le nom (thèse unique, année cohérente). Vérifiez la notice : <a href="https://doi.org/${esc(n.extThesis.doi)}" target="_blank" rel="noopener">${esc(n.extThesis.doi)}</a>${n.extThesis.publisher ? ` (${esc(n.extThesis.publisher)})` : ''}.</p>`;
   }
   if (n.wdMatch === 'nom' && advisors.some(a => a.source === 'wikidata')) {
     html += `<p class="warn">Directeur trouvé sur Wikidata en rapprochant le nom « ${esc(n.name)} » : vérifiez qu'il s'agit bien de la même personne.</p>`;
@@ -437,6 +444,8 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   if (t?.id) links.push(`<a href="https://theses.fr/${encodeURIComponent(t.id)}" target="_blank" rel="noopener">La thèse</a>`);
   if (n.hasIdref) links.push(`<a href="https://www.idref.fr/${encodeURIComponent(n.id)}" target="_blank" rel="noopener">IdRef</a>`);
   if (n.wikidata) links.push(`<a href="https://www.wikidata.org/wiki/${encodeURIComponent(n.wikidata)}" target="_blank" rel="noopener">Wikidata</a>`);
+  if (t?.doi) links.push(`<a href="https://doi.org/${esc(t.doi)}" target="_blank" rel="noopener">Thèse (DOI)</a>`);
+  if (n.orcid) links.push(`<a href="https://orcid.org/${esc(n.orcid)}" target="_blank" rel="noopener">ORCID</a>`);
   if (n.mgp) links.push(`<a href="https://www.mathgenealogy.org/id.php?id=${encodeURIComponent(n.mgp)}" target="_blank" rel="noopener">Mathematics Genealogy</a>`);
   if (links.length) html += `<div class="links">${links.join('')}</div>`;
 

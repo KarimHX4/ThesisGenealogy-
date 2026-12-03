@@ -117,6 +117,8 @@ main { max-width: 1400px; margin: 0 auto; padding: 18px max(2vw, 10px) 40px; dis
 .canvas > svg.dragging { cursor: grabbing; }
 .edge { fill: none; stroke: light-dark(#8fa197, #4f6359); stroke-width: 1.6; }
 .edge.wikidata { stroke-dasharray: 6 5; }
+.edge.datacite { stroke-dasharray: 3 4; stroke: light-dark(#3f7f8c, #6fb3c0); }
+.edge.mgp { stroke-dasharray: 10 4; stroke: light-dark(#5d3d91, #a98ad8); }
 .edge.manual { stroke: var(--d-let); stroke-width: 2; }
 .edge.probable { stroke-dasharray: 2 5; stroke: var(--accent); }
 .edge.back { opacity: .35; }
