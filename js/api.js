@@ -497,7 +497,7 @@ export const AWARDS = [
 const EPONYM_TYPES = ['Q65943', 'Q207505', 'Q319141', 'Q11345', 'Q408891', 'Q24034552', 'Q246672', 'Q47574',
   'Q173227', 'Q1293220', 'Q3239681', 'Q193946', 'Q101965', 'Q200726', 'Q11348', 'Q11563', 'Q2297602', 'Q28113351', 'Q1166625', 'Q483372'];
 // Notoriété : article Wikipédia dans au moins autant de langues
-export const FAME_SITELINKS = 40;
+export const FAME_SITELINKS = 30;
 
 // Identifiants Wikidata des personnes connues par leur identifiant du Mathematics Genealogy Project.
 export async function qidsForMgp(mgpIds) {
