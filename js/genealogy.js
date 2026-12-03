@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=29';
+import * as api from './api.js?v=30';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -340,7 +340,7 @@ async function extendExternal(g, limitGen = -Infinity, { mgp = true } = {}) {
  * opts : up (générations d'ancêtres), down (générations de doctorants), wikidata (bool),
  *        onProgress(message, graph) appelé régulièrement pour un rendu progressif.
  */
-export async function build(rootId, { up = Infinity, down = Infinity, wikidata = true, mgp = true, onProgress } = {}) {
+export async function build(rootId, { up = Infinity, down = Infinity, wikidata = true, mgp = true, onProgress, viaWikidata = false } = {}) {
   const g = new Graph();
   // personne absente de theses.fr, trouvée sur Wikidata (savant ancien, thèse étrangère…)
   if (rootId.startsWith('wd:')) {
@@ -348,7 +348,7 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
     if (!info) throw new api.ApiError('Personne introuvable sur Wikidata.', 'notfound');
     if (info.idref && /^\d{8}[\dX]$/i.test(info.idref)) {
       // elle a aussi une fiche IdRef : on passe par theses.fr, plus complet
-      try { return await build(info.idref, { up, down, wikidata, mgp, onProgress }); } catch { /* on continue avec Wikidata */ }
+      try { return await build(info.idref, { up, down, wikidata, mgp, onProgress, viaWikidata: true }); } catch { /* on continue avec Wikidata */ }
     }
     g.upsert(rootId, { name: info.label, source: 'wikidata', wikidata: info.qid, wdMatch: 'wikidata', born: info.born, died: info.died, mgp: info.mgp, loaded: true });
     g.rootId = rootId;
@@ -362,6 +362,11 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
     return g;
   }
   const root = await loadPerson(g, rootId);
+  if (!root && !viaWikidata && /^\d{8}[\dX]$/i.test(rootId)) {
+    // identifiant IdRef sans thèse sur theses.fr : on tente la fiche Wikidata correspondante
+    const m = await api.findWikidata({ id: rootId, hasIdref: true }).catch(() => null);
+    if (m) return build('wd:' + m.qid, { up, down, wikidata, mgp, onProgress });
+  }
   if (!root) throw new api.ApiError('Personne introuvable sur theses.fr.', 'notfound');
   g.rootId = root.id;
   g.setGen(root.id, 0);

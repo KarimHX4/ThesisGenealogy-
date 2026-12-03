@@ -114,7 +114,11 @@ export function getPerson(id) {
     if (!p) {
       try {
         p = await limitTheses(() => getJSON(`${THESES_API}/personnes/personne/${encodeURIComponent(id)}`));
-      } catch (e) { if (!p) throw e; }
+      } catch (e) {
+        // personne inconnue de theses.fr (erreur 400 « Person not found ») : pas une panne
+        if (e.kind === 'http') return null;
+        throw e;
+      }
     }
     return p;
   });
