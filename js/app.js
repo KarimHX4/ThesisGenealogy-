@@ -1,6 +1,6 @@
-import * as api from './api.js?v=23';
-import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=23';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=23';
+import * as api from './api.js?v=24';
+import { build, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=24';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=24';
 
 {
 const $ = s => document.querySelector(s);
@@ -95,6 +95,7 @@ function metaLine(n) {
   if (n.source !== 'theses') return [n.thesis?.year, shortEtab(n.thesis?.etab), SOURCE_LABEL[n.source]].filter(Boolean).join(' · ');
   const t = n.thesis;
   if (!t) return n.loaded ? 'Thèse hors theses.fr' : '';
+  if (t.enCours) return [`En thèse depuis ${t.year || '?'}`, shortEtab(t.etab)].filter(Boolean).join(' · ');
   return [t.year, shortEtab(t.etab)].filter(Boolean).join(' · ');
 }
 
@@ -138,16 +139,18 @@ function render(fit = false) {
     const cls = ['node', n.source !== 'theses' ? 'wikidata' : '', n.id === g.rootId || g.focus?.includes(n.id) ? 'focus' : '', n.id === state.selected ? 'sel' : ''].join(' ');
     const badge = n.nbDoctorants ? `${n.nbDoctorants} doct.` : '';
     const enCours = n.thesis?.enCours;
-    const nameMax = NODE_W - 42 - (enCours ? 58 : 0);
+    const nameMax = NODE_W - 42;
     const metaMax = NODE_W - 30 - (badge ? 56 : 0);
-    const label = `${n.name}${n.thesis?.year ? ', thèse ' + n.thesis.year : ''}`;
+    const label = `${n.name}${n.thesis?.year ? (enCours ? ', en thèse depuis ' : ', thèse ') + n.thesis.year : ''}`;
     return `<g class="${cls}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(label)}" transform="translate(${p.x - W2},${p.y - H2})">
-<rect width="${NODE_W}" height="${NODE_H}" rx="12"/>
+<rect class="card" width="${NODE_W}" height="${NODE_H}" rx="12"/>
 <circle cx="19" cy="24" r="6.5" fill="${discColor(n)}"/>
 <text class="n" x="33" y="29">${esc(clip(n.name || '?', nameMax, FONT_N))}</text>
-<text class="m" x="15" y="50">${esc(clip(metaLine(n), metaMax, FONT_M))}</text>
+${enCours
+  ? (() => { const lead = `En thèse depuis ${n.thesis.year || '?'}`; const rest = clip(' · ' + shortEtab(n.thesis.etab), Math.max(0, metaMax - (ctx.font = FONT_M, ctx.measureText(lead).width)), FONT_M);
+      return `<text class="m" x="15" y="50"><tspan class="enct">${esc(lead)}</tspan>${esc(n.thesis.etab ? rest : '')}</text>`; })()
+  : `<text class="m" x="15" y="50">${esc(clip(metaLine(n), metaMax, FONT_M))}</text>`}
 ${badge ? `<text class="b" x="${NODE_W - 12}" y="50" text-anchor="end">${esc(badge)}</text>` : ''}
-${enCours ? `<rect class="enc" x="${NODE_W - 66}" y="12" width="56" height="18" rx="9"/><text class="enct" x="${NODE_W - 38}" y="25" text-anchor="middle">en cours</text>` : ''}
 </g>`;
   }).join('');
 
@@ -374,7 +377,7 @@ function renderPanel() {
   const tags = [
     gl && `<span class="tag">${esc(gl)}</span>`,
     `<span class="tag">${esc(SOURCE_LABEL[n.source] || n.source)}</span>`,
-    t?.enCours ? '<span class="tag acc">Thèse en cours</span>' : '',
+    t?.enCours ? `<span class="tag acc">Thèse en préparation${t.year ? ' depuis ' + t.year : ''}</span>` : '',
   ].filter(Boolean).join(' ');
 
   let html = `<button type="button" class="close" aria-label="Fermer la fiche">×</button>
@@ -385,7 +388,7 @@ function renderPanel() {
 <p class="titre">${esc(t.titre || 'Titre non renseigné')}</p>
 <dl>
 ${t.discipline ? `<dt>Discipline</dt><dd>${esc(t.discipline)}</dd>` : ''}
-${t.date ? `<dt>${t.enCours ? 'Inscription' : 'Soutenance'}</dt><dd>${esc(t.date)}</dd>` : ''}
+${t.date ? `<dt>${t.enCours ? 'Inscription' : 'Soutenance'}</dt><dd>${esc(t.date)}${t.enCours ? ' (pas encore soutenue)' : ''}</dd>` : ''}
 ${t.etab ? `<dt>Établissement</dt><dd>${esc(t.etab)}</dd>` : ''}
 </dl>`;
     const others = (n.theses || []).filter(x => x !== t && x.id !== t.id);

@@ -124,17 +124,17 @@ main { max-width: 1400px; margin: 0 auto; padding: 18px max(2vw, 10px) 40px; dis
 .edge.back { opacity: .35; }
 .edge.hl { stroke: var(--accent); stroke-width: 2.6; }
 .node { cursor: pointer; }
-.node rect { fill: var(--card); stroke: var(--line); stroke-width: 1.2; filter: drop-shadow(0 2px 4px rgb(19 33 27 / .10)); }
-.node.wikidata rect { stroke-dasharray: 5 4; stroke: light-dark(#9aa9a1, #50655a); }
-.node.focus rect { stroke: var(--accent); stroke-width: 2.6; }
-.node.sel rect { stroke: var(--ink); stroke-width: 2.6; }
+.node .card { fill: var(--card); stroke: var(--line); stroke-width: 1.2; filter: drop-shadow(0 2px 4px rgb(19 33 27 / .10)); }
+.node.wikidata .card { stroke-dasharray: 5 4; stroke: light-dark(#9aa9a1, #50655a); }
+.node.focus .card { stroke: var(--accent); stroke-width: 2.6; }
+.node.sel .card { stroke: var(--ink); stroke-width: 2.6; }
 .node:focus-visible { outline: none; }
-.node:focus-visible rect { stroke: var(--accent); stroke-width: 3; }
+.node:focus-visible .card { stroke: var(--accent); stroke-width: 3; }
 .node .n { font: 600 15px var(--serif); fill: var(--ink); }
 .node .m { font: 12.5px var(--sans); fill: var(--muted); }
 .node .b { font: 600 12px var(--sans); fill: var(--accent); }
 .node .enc { fill: var(--accent-soft); }
-.node .enct { font: 600 10.5px var(--sans); fill: var(--accent); }
+.node .enct { font-weight: 600; fill: var(--accent); }
 .genlab { font: 600 13px var(--sans); fill: var(--muted); }
 .toolbar { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; z-index: 5; }
 .toolbar button, .tbtn { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; display: grid; place-items: center; box-shadow: var(--shadow); }
