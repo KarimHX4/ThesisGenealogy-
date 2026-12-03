@@ -37,13 +37,14 @@ export function layout(nodes, edges) {
   const items = new Map(); // id -> {id, gen, w, rows, members}
   for (const n of nodes) {
     if (packedOf.has(n.id)) continue;
-    items.set(n.id, { id: n.id, gen: n.gen, w: NODE_W, rows: 1 });
+    items.set(n.id, { id: n.id, gen: n.gen, w: n.w || NODE_W, rows: 1 });
   }
   for (const [pid, kids] of packs) {
     const cols = Math.min(PACK_COLS, kids.length);
+    const colW = Math.max(...kids.map(k => byId.get(k).w || NODE_W)); // largeur d'une colonne : la carte la plus large
     items.set('pack:' + pid, {
-      id: 'pack:' + pid, gen: byId.get(pid).gen + 1,
-      w: cols * NODE_W + (cols - 1) * GAP_X, rows: Math.ceil(kids.length / cols), cols, members: kids, parent: pid,
+      id: 'pack:' + pid, gen: byId.get(pid).gen + 1, colW,
+      w: cols * colW + (cols - 1) * GAP_X, rows: Math.ceil(kids.length / cols), cols, members: kids, parent: pid,
     });
   }
   const iParents = new Map([...items.keys()].map(k => [k, []]));
@@ -122,11 +123,11 @@ export function layout(nodes, edges) {
   const out = new Map();
   for (const it of items.values()) {
     const t = top.get(it.gen);
-    if (!it.members) { out.set(it.id, { x: pos.get(it.id), y: t + NODE_H / 2 }); continue; }
+    if (!it.members) { out.set(it.id, { x: pos.get(it.id), y: t + NODE_H / 2, w: it.w }); continue; }
     const x0 = pos.get(it.id) - it.w / 2;
     it.members.forEach((m, i) => {
       const c = i % it.cols, r = Math.floor(i / it.cols);
-      out.set(m, { x: x0 + c * (NODE_W + GAP_X) + NODE_W / 2, y: t + NODE_H / 2 + r * (NODE_H + SUB_GAP), packed: true, row: r });
+      out.set(m, { x: x0 + c * (it.colW + GAP_X) + it.colW / 2, y: t + NODE_H / 2 + r * (NODE_H + SUB_GAP), w: byId.get(m).w || NODE_W, packed: true, row: r });
     });
   }
   return out;
@@ -134,8 +135,8 @@ export function layout(nodes, edges) {
 
 export function bounds(positions) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const { x, y } of positions.values()) {
-    x0 = Math.min(x0, x - NODE_W / 2); x1 = Math.max(x1, x + NODE_W / 2);
+  for (const { x, y, w = NODE_W } of positions.values()) {
+    x0 = Math.min(x0, x - w / 2); x1 = Math.max(x1, x + w / 2);
     y0 = Math.min(y0, y - NODE_H / 2); y1 = Math.max(y1, y + NODE_H / 2);
   }
   if (!isFinite(x0)) return { x0: 0, y0: 0, x1: 0, y1: 0 };

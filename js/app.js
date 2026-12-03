@@ -1,6 +1,6 @@
-import * as api from './api.js?v=40';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=40';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=40';
+import * as api from './api.js?v=41';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=41';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=41';
 
 {
 const $ = s => document.querySelector(s);
@@ -205,6 +205,16 @@ function render(fit = false) {
   if (state.hist.length && state.hist[state.hist.length - 1].graph !== g) { state.hist = []; $('#undo').hidden = true; }
   const nodes = [...g.nodes.values()];
   const edges = [...g.edges.values()].filter(e => g.nodes.has(e.from) && g.nodes.has(e.to));
+  // largeur de chaque carte : assez pour le nom complet (impression), un peu plus pour la ligne d'information
+  for (const n of nodes) {
+    const star = starOf(n);
+    ctx.font = FONT_N; const nameW = ctx.measureText(n.name || '?').width;
+    ctx.font = FONT_M; const metaW = ctx.measureText(metaLine(n)).width;
+    ctx.font = '700 10.5px "Instrument Sans", sans-serif';
+    const starW = star ? ctx.measureText(star.badge).width + 20 : 0;
+    const docW = n.nbDoctorants ? 60 : 0;
+    n.w = Math.ceil(Math.min(520, Math.max(NODE_W, nameW + 33 + 14 + starW, Math.min(metaW + 30 + docW, 320))));
+  }
   state.pos = layout(nodes, edges);
   const P = state.pos;
   const H2 = NODE_H / 2, W2 = NODE_W / 2;
@@ -219,7 +229,7 @@ function render(fit = false) {
   const rows = new Map();
   for (const n of nodes) {
     const p = P.get(n.id), r = rows.get(n.gen);
-    rows.set(n.gen, { x: Math.min(r?.x ?? Infinity, p.x - W2), y: Math.min(r?.y ?? Infinity, p.y) });
+    rows.set(n.gen, { x: Math.min(r?.x ?? Infinity, p.x - (p.w || NODE_W) / 2), y: Math.min(r?.y ?? Infinity, p.y) });
   }
   const labels = [...rows].map(([gen, r]) => {
     const t = genLabel(gen);
@@ -228,24 +238,25 @@ function render(fit = false) {
 
   const nSvg = nodes.map(n => {
     const p = P.get(n.id);
+    const NW = n.w || NODE_W, NW2 = NW / 2;
     const star = starOf(n);
     const cls = ['node', n.source !== 'theses' ? 'wikidata' : '', n.id === g.rootId || g.focus?.includes(n.id) ? 'focus' : '', n.id === state.selected ? 'sel' : '', star ? (star.manual ? 'mstar' : 'star') : ''].join(' ');
     const badge = n.nbDoctorants ? `${n.nbDoctorants} doct.` : '';
     const enCours = n.thesis?.enCours;
     const starW = star ? (ctx.font = '700 10.5px "Instrument Sans", sans-serif', Math.ceil(ctx.measureText(star.badge).width) + 14) : 0;
-    const nameMax = NODE_W - 42 - (star ? starW + 6 : 0);
-    const metaMax = NODE_W - 30 - (badge ? 56 : 0);
+    const nameMax = NW - 42 - (star ? starW + 6 : 0);
+    const metaMax = NW - 30 - (badge ? 56 : 0);
     const label = `${n.name}${n.thesis?.year ? (enCours ? ', en thèse depuis ' : ', thèse ') + n.thesis.year : ''}`;
-    return `<g class="${cls}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(label)}" transform="translate(${p.x - W2},${p.y - H2})">
-<rect class="card" width="${NODE_W}" height="${NODE_H}" rx="12"/>
+    return `<g class="${cls}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(label)}" transform="translate(${p.x - NW2},${p.y - H2})">
+<rect class="card" width="${NW}" height="${NODE_H}" rx="12"/>
 <circle cx="19" cy="24" r="6.5" fill="${discColor(n)}"/>
 <text class="n" x="33" y="29">${esc(clip(n.name || '?', nameMax, FONT_N))}</text>
 ${enCours
   ? (() => { const lead = `En thèse depuis ${n.thesis.year || '?'}`; const rest = clip(' · ' + shortEtab(n.thesis.etab), Math.max(0, metaMax - (ctx.font = FONT_M, ctx.measureText(lead).width)), FONT_M);
       return `<text class="m" x="15" y="50"><tspan class="enct">${esc(lead)}</tspan>${esc(n.thesis.etab ? rest : '')}</text>`; })()
   : `<text class="m" x="15" y="50">${esc(clip(metaLine(n), metaMax, FONT_M))}</text>`}
-${badge ? `<text class="b" x="${NODE_W - 12}" y="50" text-anchor="end">${esc(badge)}</text>` : ''}
-${star ? `<g class="starb"><title>${esc(star.why)}</title><rect x="${NODE_W - 10 - starW}" y="11" width="${starW}" height="18" rx="9"/><text x="${NODE_W - 10 - starW / 2}" y="24" text-anchor="middle">${esc(star.badge)}</text></g>` : ''}
+${badge ? `<text class="b" x="${NW - 12}" y="50" text-anchor="end">${esc(badge)}</text>` : ''}
+${star ? `<g class="starb"><title>${esc(star.why)}</title><rect x="${NW - 10 - starW}" y="11" width="${starW}" height="18" rx="9"/><text x="${NW - 10 - starW / 2}" y="24" text-anchor="middle">${esc(star.badge)}</text></g>` : ''}
 </g>`;
   }).join('');
 
