@@ -1,6 +1,6 @@
-import * as api from './api.js?v=35';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=35';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=35';
+import * as api from './api.js?v=36';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=36';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=36';
 
 {
 const $ = s => document.querySelector(s);
@@ -937,6 +937,13 @@ async function personSuggestions(q, max = 8) {
     if (items.some(i => i.id === c.id) || !nameMatches(c.suggestion, q)) continue;
     items.push({ title: c.suggestion, meta: 'Suggestion theses.fr', id: c.id, hash: 'p=' + encodeURIComponent(c.id) });
   }
+  // fiches theses.fr qui correspondent à une personne connue de Wikidata comme chercheur :
+  // signalées et placées en tête parmi les homonymes
+  for (const it of items) {
+    const w = wd.find(x => x.idref === it.id);
+    if (w) { it.known = true; it.meta = [it.meta, w.description, 'Wikidata'].filter(Boolean).join(' · '); }
+  }
+  items.sort((a, b) => (norm(a.title) === norm(b.title) && b.known ? 1 : 0) - (norm(a.title) === norm(b.title) && a.known ? 1 : 0));
   // personnes absentes de theses.fr (savants anciens, thèses étrangères), trouvées sur Wikidata
   const wdItems = wd.filter(w => !items.some(i => i.id === w.idref)).map(w => ({
     title: w.label,
@@ -1266,7 +1273,7 @@ els.grpform.addEventListener('submit', async e => {
     try {
       const its = await personSuggestions(name, 8);
       const exacts = its.filter(x => norm(x.title) === norm(name));
-      const it = exacts[0] || its[0];
+      const it = exacts.find(x => x.known || x.id.startsWith('wd:')) || exacts[0] || its[0];
       if (!it) { notes.push(`« ${name} » introuvable sur theses.fr ni sur Wikidata`); return; }
       if (!exacts.length) notes.push(`« ${name} » → ${it.title} (correspondance approchée)`);
       if (exacts.length > 1) state.groupAlts.push({ name, chosen: it.id, options: exacts.map(x => ({ id: x.id, title: x.title, meta: x.meta })) });
@@ -1344,9 +1351,10 @@ function renderGroupSummary(notes = []) {
     const L = kinshipLabel(r.d1, r.d2);
     const art = /^[aeiouâéè]/i.test(L.short) ? "l'" : 'le ';
     const dist = Math.max(r.d1, r.d2);
-    const rel = L.direct && dist === 1 ? `${who(L.direct === 'A' ? r.a : r.b)} a dirigé la thèse de ${who(L.direct === 'A' ? r.b : r.a)}`
-      : L.direct === 'A' ? `${who(r.a)} est ${art}${esc(L.short)} de ${who(r.b)}`
-      : L.direct === 'B' ? `${who(r.b)} est ${art}${esc(L.short)} de ${who(r.a)}`
+    const deWho = id => (/^[aeiouyhâàéèêîïôöü]/i.test(nm(id)) ? "d'" : 'de ') + who(id);
+    const rel = L.direct && dist === 1 ? `${who(L.direct === 'A' ? r.a : r.b)} a dirigé la thèse ${deWho(L.direct === 'A' ? r.b : r.a)}`
+      : L.direct === 'A' ? `${who(r.a)} est ${art}${esc(L.short)} ${deWho(r.b)}`
+      : L.direct === 'B' ? `${who(r.b)} est ${art}${esc(L.short)} ${deWho(r.a)}`
       : `${who(r.a)} et ${who(r.b)} : ${esc(L.short)}`;
     const cas = L.direct ? '' : ` — ancêtre commun : ${r.ancestors.slice(0, 2).map(who).join(' et ')}`;
     return `<li>${rel}${cas}</li>`;
