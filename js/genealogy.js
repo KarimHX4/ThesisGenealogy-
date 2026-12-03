@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=25';
+import * as api from './api.js?v=26';
 
 const ROLE_AUTEUR = 'auteur';
 const ROLE_DIR = 'directeur de thèse';
@@ -394,7 +394,7 @@ async function extendWithWikidata(g, id, maxDepth = Infinity) {
         const fresh = !g.nodes.has(aid);
         g.upsert(aid, {
           name: r.label, source: 'wikidata', wikidata: r.advisor, wdMatch: 'wikidata',
-          born: r.born, died: r.died, mgp: r.mgp, loaded: true,
+          born: r.born, died: r.died, mgp: r.mgp, loaded: true, wdDone: true, // lignée Wikidata déjà complète
         });
         if (fresh) g.setGen(aid, sgen - 1);
         g.link(aid, sid, sid === id && n.wdMatch === 'nom' ? 'probable' : 'wikidata');

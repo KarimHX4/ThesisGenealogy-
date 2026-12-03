@@ -47,7 +47,7 @@ async function getJSON(url, opts = {}, retries = 1) {
   try {
     // délai maximal : une requête bloquée ne doit pas figer toute la construction
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), url.includes('wikidata') ? 20000 : 30000);
+    const timer = setTimeout(() => ctrl.abort(), url.includes('wikidata') ? 40000 : 30000);
     try { resp = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl.signal, ...opts }); }
     finally { clearTimeout(timer); }
   } catch (e) {
@@ -256,9 +256,35 @@ export async function labTheses(lab, onProgress, max = lab.kind === 'etab' ? 600
 }
 
 // ---------- Wikidata : directeurs antérieurs à 1985 / hors de France ----------
+// Mémoire durable dans le navigateur (7 jours) pour les sources lentes : Wikidata, DataCite.
+const STORE_TTL = 7 * 24 * 3600 * 1000;
+function hash(str) { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+function storeGet(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem('tg:' + hash(key)) || 'null');
+    return v && v.k === key && Date.now() - v.t < STORE_TTL ? v.d : undefined;
+  } catch { return undefined; }
+}
+function storeSet(key, data) {
+  const item = JSON.stringify({ k: key, t: Date.now(), d: data });
+  if (item.length > 400000) return;
+  try { localStorage.setItem('tg:' + hash(key), item); }
+  catch {
+    // stockage plein : on efface les anciennes réponses et on réessaie une fois
+    try { Object.keys(localStorage).filter(k => k.startsWith('tg:')).forEach(k => localStorage.removeItem(k)); localStorage.setItem('tg:' + hash(key), item); } catch { /* tant pis */ }
+  }
+}
+async function cachedJSON(key, fetcher) {
+  const hit = storeGet(key);
+  if (hit !== undefined) return hit;
+  const data = await fetcher();
+  if (data) storeSet(key, data);
+  return data;
+}
+
 function sparql(query) {
   const url = `${WIKIDATA_SPARQL}?format=json&query=${encodeURIComponent(query)}`;
-  return memo('wd:' + query, () => limitWd(() => getJSON(url)));
+  return memo('wd:' + query, () => cachedJSON('wd:' + query, () => limitWd(() => getJSON(url))));
 }
 const qid = uri => uri && uri.split('/').pop();
 const val = (b, k) => b[k]?.value;
@@ -356,7 +382,7 @@ export async function dataciteDissertations(nom, prenom) {
   const giv = firstToken(prenom).replace(/[^a-z]/g, '');
   if (!fam || !giv) return [];
   const q = `types.resourceTypeGeneral:Dissertation AND contributors.contributorType:Supervisor AND creators.familyName:"${fam}" AND creators.givenName:${giv}*`;
-  const r = await memo('dc:' + q, () => limitDc(() => getJSON(`${DATACITE}?query=${encodeURIComponent(q)}&page[size]=25`)));
+  const r = await memo('dc:' + q, () => cachedJSON('dc:' + q, () => limitDc(() => getJSON(`${DATACITE}?query=${encodeURIComponent(q)}&page[size]=25`))));
   const out = [];
   for (const d of r?.data || []) {
     const a = d.attributes || {};
@@ -385,6 +411,8 @@ export async function dataciteDissertations(nom, prenom) {
 // seulement pour des personnes dont l'identifiant MGP est connu (Wikidata P549).
 export function mgpAncestors(mgpId, { timeout = 120000, onProgress } = {}) {
   if (MOCK) return Promise.resolve(MOCK('mgp:' + mgpId));
+  const stored = storeGet('mgp:' + mgpId);
+  if (stored) return Promise.resolve(stored);
   return memo('mgp:' + mgpId, () => new Promise((resolve, reject) => {
     let ws;
     const t = setTimeout(() => { try { ws.close(); } catch { /* fermé */ } reject(new Error('MGP ne répond pas')); }, timeout);
@@ -399,6 +427,7 @@ export function mgpAncestors(mgpId, { timeout = 120000, onProgress } = {}) {
       if (res.kind !== 'graph') return;
       clearTimeout(t); ws.close();
       const p = res.payload || {};
+      storeSet('mgp:' + mgpId, p.nodes || p);
       resolve(p.nodes || p);
     };
     ws.onerror = () => { clearTimeout(t); reject(new Error('MGP injoignable')); };

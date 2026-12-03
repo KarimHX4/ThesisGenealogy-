@@ -1,6 +1,6 @@
-import * as api from './api.js?v=25';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=25';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=25';
+import * as api from './api.js?v=26';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=26';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=26';
 
 {
 const $ = s => document.querySelector(s);
