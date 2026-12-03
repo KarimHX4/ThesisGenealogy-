@@ -1,6 +1,6 @@
-import * as api from './api.js?v=41';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=41';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=41';
+import * as api from './api.js?v=42';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=42';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=42';
 
 {
 const $ = s => document.querySelector(s);
@@ -213,7 +213,7 @@ function render(fit = false) {
     ctx.font = '700 10.5px "Instrument Sans", sans-serif';
     const starW = star ? ctx.measureText(star.badge).width + 20 : 0;
     const docW = n.nbDoctorants ? 60 : 0;
-    n.w = Math.ceil(Math.min(520, Math.max(NODE_W, nameW + 33 + 14 + starW, Math.min(metaW + 30 + docW, 320))));
+    n.w = Math.ceil(Math.min(900, Math.max(NODE_W, nameW + 33 + 14 + starW, Math.min(metaW + 30 + docW, 320))));
   }
   state.pos = layout(nodes, edges);
   const P = state.pos;
