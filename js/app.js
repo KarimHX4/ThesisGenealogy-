@@ -1,6 +1,6 @@
-import * as api from './api.js?v=28';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=28';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=28';
+import * as api from './api.js?v=29';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=29';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=29';
 
 {
 const $ = s => document.querySelector(s);
@@ -851,8 +851,9 @@ async function personSuggestions(q, max = 8) {
   const wdItems = wd.filter(w => !items.some(i => i.id === w.idref)).map(w => ({
     title: w.label,
     meta: [w.born || w.died ? `${w.born || '?'}–${w.died || ''}` : '', w.description, 'Wikidata'].filter(Boolean).join(' · '),
-    id: w.idref && /^\d{8}[\dX]$/i.test(w.idref) ? w.idref : 'wd:' + w.qid,
-    hash: 'p=' + encodeURIComponent(w.idref && /^\d{8}[\dX]$/i.test(w.idref) ? w.idref : 'wd:' + w.qid),
+    // identifiant Wikidata : la construction passe d'elle-même par theses.fr si la personne y figure
+    id: 'wd:' + w.qid,
+    hash: 'p=' + encodeURIComponent('wd:' + w.qid),
   }));
   return [...items.slice(0, max - wdItems.length), ...wdItems];
 }
