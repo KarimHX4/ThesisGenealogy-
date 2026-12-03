@@ -451,11 +451,13 @@ function entityInfo(e) {
     academic: !!(e.claims?.P184 || e.claims?.P185 || e.claims?.P549 || e.claims?.P1066),
     born: time(claimVal(e, 'P569')), died: time(claimVal(e, 'P570')),
     mgp: claimVal(e, 'P549') || null, idref: claimVal(e, 'P269') || null,
+    sitelinks: Object.keys(e.sitelinks || {}).filter(k => /wiki$/.test(k) && !/^(commons|species|meta|wikidata)wiki$/.test(k)).length,
+    aliases: [...(e.aliases?.fr || []), ...(e.aliases?.en || [])].map(a => a.value),
   };
 }
 export async function wikidataEntities(qids) {
   if (!qids.length) return [];
-  const url = `${WD_API}?action=wbgetentities&ids=${qids.join('|')}&props=labels|descriptions|claims&languages=fr|en|mul&format=json&origin=*`;
+  const url = `${WD_API}?action=wbgetentities&ids=${qids.join('|')}&props=labels|descriptions|claims|aliases|sitelinks&languages=fr|en|mul&format=json&origin=*`;
   const r = await memo('wde:' + qids.join('|'), () => getJSON(url));
   return Object.values(r?.entities || {}).filter(e => !e.missing).map(entityInfo);
 }

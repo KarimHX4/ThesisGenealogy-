@@ -1,6 +1,6 @@
-import * as api from './api.js?v=42';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=42';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=42';
+import * as api from './api.js?v=43';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=43';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=43';
 
 {
 const $ = s => document.querySelector(s);
@@ -1032,6 +1032,21 @@ function nameMatches(title, q) {
   const tw = norm(title).split(/[\s\-'’.]+/).filter(Boolean);
   return norm(q).split(/[\s\-'’.]+/).filter(Boolean).every(w => tw.some(t => t.startsWith(w)));
 }
+// Ressemblance tolérante (fautes de frappe) : chaque mot tapé ressemble au début d'un mot du nom.
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+function fuzzyNameMatches(names, q) {
+  const qw = norm(q).split(/[\s\-'’.]+/).filter(Boolean);
+  return names.some(name => {
+    const tw = norm(name).split(/[\s\-'’.]+/).filter(Boolean);
+    return qw.every(w => tw.some(t => t.startsWith(w) || (w.length >= 4 && lev(w, t.slice(0, w.length + 1)) <= (w.length >= 7 ? 2 : 1))));
+  });
+}
 // Suggestions de personnes : recherche theses.fr (fiches détaillées) + autocomplétion, filtrées sur le nom.
 async function personSuggestions(q, max = 8) {
   // le dernier mot est peut-être incomplet : on cherche aussi sans lui (doctorants sans IdRef,
@@ -1041,7 +1056,7 @@ async function personSuggestions(q, max = 8) {
     api.searchPersons(q, 20).catch(() => ({ totalHits: 0, personnes: [] })),
     words.length > 1 ? api.searchPersons(words.slice(0, -1).join(' '), 50).catch(() => ({ personnes: [] })) : { personnes: [] },
     api.completePersons(q),
-    q.trim().length >= 4 ? api.wikidataSearchPersons(q, 3).catch(() => []) : [],
+    q.trim().length >= 4 ? api.wikidataSearchPersons(q, 5).catch(() => []) : [],
   ]);
   const items = personItems(res).filter(it => nameMatches(it.title, q));
   for (const it of personItems(res2)) if (nameMatches(it.title, q) && !items.some(i => i.id === it.id)) items.push(it);
@@ -1058,24 +1073,25 @@ async function personSuggestions(q, max = 8) {
   }
   items.sort((a, b) => (norm(a.title) === norm(b.title) && b.known ? 1 : 0) - (norm(a.title) === norm(b.title) && a.known ? 1 : 0));
   // personnes absentes de theses.fr (savants anciens, thèses étrangères), trouvées sur Wikidata
-  const wdItems = wd.filter(w => !items.some(i => i.id === w.idref)).map(w => ({
+  const wdItems = wd.filter(w => !items.some(i => i.id === w.idref) && fuzzyNameMatches([w.label, ...(w.aliases || [])], q)).map(w => ({
+    famous: w.sitelinks >= 20,
     title: w.label,
     meta: [w.born || w.died ? `${w.born || '?'}–${w.died || ''}` : '', w.description, 'Wikidata'].filter(Boolean).join(' · '),
     // identifiant Wikidata : la construction passe d'elle-même par theses.fr si la personne y figure
     id: 'wd:' + w.qid,
     hash: 'p=' + encodeURIComponent('wd:' + w.qid),
   }));
-  // ordre : fiches theses.fr détaillées, puis Wikidata, puis simples suggestions theses.fr
-  const out = [...items.slice(0, rich), ...wdItems, ...items.slice(rich)];
+  // ordre : savants célèbres (Wikidata), fiches theses.fr détaillées, autres personnes Wikidata,
+  // puis simples suggestions theses.fr
+  const out = [...wdItems.filter(w => w.famous), ...items.slice(0, rich), ...wdItems.filter(w => !w.famous), ...items.slice(rich)];
   return out.slice(0, Math.max(max, rich + wdItems.length));
 }
 
 async function suggestPersons(q, auto = false) {
   const my = ++sugSeq;
   try {
-    let items, res = { totalHits: 0 };
-    if (auto) { res = await api.searchPersons(q, 8); items = personItems(res); }
-    else items = await personSuggestions(q, 10);
+    const res = { totalHits: 0 };
+    const items = await personSuggestions(q, 10);
     if (my !== sugSeq) return;
     if (auto) {
       const exact = items.find(it => norm(it.title) === norm(q));
