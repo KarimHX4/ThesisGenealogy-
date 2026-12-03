@@ -1,6 +1,6 @@
-import * as api from './api.js?v=39';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=39';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=39';
+import * as api from './api.js?v=40';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=40';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=40';
 
 {
 const $ = s => document.querySelector(s);
@@ -104,18 +104,21 @@ function metaLine(n) {
 }
 
 // ---------- grands noms (prix, objets scientifiques à leur nom) et mises en valeur manuelles ----------
-const HL_KEY = 'tg-highlight', STARS_KEY = 'tg-stars-v1';
+const HL_KEY = 'tg-highlight', STARS_KEY = 'tg-stars-v1', UNSTARS_KEY = 'tg-unstars-v1';
 const readJSON = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* indisponible */ } };
 state.hl = readJSON(HL_KEY, false);
 state.fame = new Map();        // qid -> { awards, eponyms, examples }
 state.fameAsked = new Set();
 state.stars = new Set(readJSON(STARS_KEY, []));
+state.unstars = new Set(readJSON(UNSTARS_KEY, []));
 const starKey = n => (n.wikidata ? 'wd:' + n.wikidata : n.id);
 function fameOf(n) { return n.wikidata ? state.fame.get(n.wikidata) : null; }
-function starOf(n) {
-  if (!state.hl) return null;
-  if (state.stars.has(starKey(n)) || state.stars.has(n.id)) return { manual: true, badge: '★', why: 'Mis en valeur à la main' };
+const inSet = (set, n) => set.has(starKey(n)) || set.has(n.id);
+// Mise en valeur effective, sans tenir compte de la case à cocher.
+function starOfRaw(n) {
+  if (inSet(state.unstars, n)) return null; // grand nom dont l'utilisateur a retiré la mise en valeur
+  if (inSet(state.stars, n)) return { manual: true, badge: '★', why: 'Mis en valeur à la main' };
   const f = fameOf(n);
   const known = f && f.sitelinks >= api.FAME_SITELINKS;
   if (!f || (!f.awards.length && !f.eponyms && !known)) return null;
@@ -124,6 +127,7 @@ function starOf(n) {
     f.sitelinks ? `article Wikipédia en ${f.sitelinks} langues` : ''].filter(Boolean).join(' · ');
   return { manual: false, badge: f.awards[0]?.short || (f.eponyms ? `★ ${f.eponyms}` : '★'), why };
 }
+function starOf(n) { return state.hl ? starOfRaw(n) : null; }
 let fameBusy = false;
 async function loadFame() {
   const g = state.graph;
@@ -169,11 +173,20 @@ function setHighlight(on) {
   if (state.graph) render(false);
   if (state.selected) renderPanel();
 }
+// Bascule la mise en valeur d'une personne : retire celle d'un grand nom ou d'un ajout manuel,
+// ou l'ajoute (en annulant au besoin un retrait précédent).
 function toggleStar(n) {
   const k = starKey(n);
-  if (state.stars.has(k) || state.stars.has(n.id)) { state.stars.delete(k); state.stars.delete(n.id); }
-  else state.stars.add(k);
+  const drop = set => { set.delete(k); set.delete(n.id); };
+  if (state.hl && starOfRaw(n)) {
+    drop(state.stars);
+    if (starOfRaw(n)) state.unstars.add(k); // c'était un grand nom : on le masque
+  } else {
+    drop(state.unstars);
+    if (!starOfRaw(n)) state.stars.add(k);  // pas un grand nom : mise en valeur manuelle
+  }
   writeJSON(STARS_KEY, [...state.stars]);
+  writeJSON(UNSTARS_KEY, [...state.unstars]);
   if (!state.hl) setHighlight(true); else { render(false); renderPanel(); }
 }
 
@@ -535,7 +548,7 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   const anchor = n.id === g.rootId || g.focus?.includes(n.id);
   if (!anchor) acts.push(`<button type="button" class="btn danger" data-act="prune">Supprimer cette branche</button>`);
   if (g.nodes.size > 2) acts.push(`<button type="button" class="btn" data-act="keep">Ne garder que sa lignée</button>`);
-  const starred = state.stars.has(starKey(n)) || state.stars.has(n.id);
+  const starred = state.hl && !!starOfRaw(n);
   acts.push(`<button type="button" class="btn" data-act="star">${starred ? '☆ Retirer la mise en valeur' : '★ Mettre en valeur'}</button>`);
   if (acts.length) html += `<div class="actions">${acts.join('')}</div>`;
 
