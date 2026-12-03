@@ -1,6 +1,6 @@
-import * as api from './api.js?v=38';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=38';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=38';
+import * as api from './api.js?v=39';
+import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=39';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=39';
 
 {
 const $ = s => document.querySelector(s);
@@ -117,9 +117,12 @@ function starOf(n) {
   if (!state.hl) return null;
   if (state.stars.has(starKey(n)) || state.stars.has(n.id)) return { manual: true, badge: '★', why: 'Mis en valeur à la main' };
   const f = fameOf(n);
-  if (!f || (!f.awards.length && !f.eponyms)) return null;
-  const why = [f.awards.map(a => a.label + (a.year ? ` (${a.year})` : '')).join(', '), f.eponyms ? `${f.eponyms} objet${f.eponyms > 1 ? 's' : ''} scientifique${f.eponyms > 1 ? 's' : ''} à son nom` : ''].filter(Boolean).join(' · ');
-  return { manual: false, badge: f.awards[0]?.short || `★ ${f.eponyms}`, why };
+  const known = f && f.sitelinks >= api.FAME_SITELINKS;
+  if (!f || (!f.awards.length && !f.eponyms && !known)) return null;
+  const why = [f.awards.map(a => a.label + (a.year ? ` (${a.year})` : '')).join(', '),
+    f.eponyms ? `${f.eponyms} objet${f.eponyms > 1 ? 's' : ''} scientifique${f.eponyms > 1 ? 's' : ''} à son nom` : '',
+    f.sitelinks ? `article Wikipédia en ${f.sitelinks} langues` : ''].filter(Boolean).join(' · ');
+  return { manual: false, badge: f.awards[0]?.short || (f.eponyms ? `★ ${f.eponyms}` : '★'), why };
 }
 let fameBusy = false;
 async function loadFame() {
@@ -127,10 +130,17 @@ async function loadFame() {
   if (!g || fameBusy) return;
   const nodes = [...g.nodes.values()];
   const missingQ = nodes.filter(n => !n.wikidata && /^\d{8}[\dX]$/i.test(n.id) && !state.fameAsked.has('idref:' + n.id));
+  const missingM = nodes.filter(n => !n.wikidata && n.mgp && !state.fameAsked.has('mgp:' + n.mgp));
   const todo = () => [...new Set(nodes.map(n => n.wikidata).filter(q => q && !state.fame.has(q) && !state.fameAsked.has(q)))];
-  if (!missingQ.length && !todo().length) return;
+  if (!missingQ.length && !missingM.length && !todo().length) return;
   fameBusy = true;
   try {
+    if (missingM.length) {
+      // personnes venues du Mathematics Genealogy Project : fiche Wikidata par l'identifiant MGP
+      missingM.forEach(n => state.fameAsked.add('mgp:' + n.mgp));
+      const m = await api.qidsForMgp(missingM.map(n => n.mgp));
+      for (const n of missingM) if (m.has(String(n.mgp))) n.wikidata = m.get(String(n.mgp));
+    }
     if (missingQ.length) {
       missingQ.forEach(n => state.fameAsked.add('idref:' + n.id));
       const m = await api.qidsForIdrefs(missingQ.map(n => n.id));
@@ -508,6 +518,9 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   }
 
   const fame = fameOf(n);
+  if (state.hl && fame && fame.sitelinks >= api.FAME_SITELINKS && !fame.awards.length && !fame.eponyms) {
+    html += `<h4>Notoriété</h4><p class="sub">Article Wikipédia en ${fame.sitelinks} langues.</p>`;
+  }
   if (state.hl && fame && (fame.awards.length || fame.eponyms)) {
     if (fame.awards.length) html += `<h4>Distinctions</h4><ul>${fame.awards.map(a => `<li>${esc(a.label)}${a.year ? ` (${a.year})` : ''}</li>`).join('')}</ul>`;
     if (fame.eponyms) html += `<h4>À son nom (${fame.eponyms})</h4><p class="sub">${esc(fame.examples.join(' · '))}${fame.eponyms > fame.examples.length ? '…' : ''}</p>`;

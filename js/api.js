@@ -488,9 +488,25 @@ export const AWARDS = [
   ['Q584250', 'Shaw', 'prix Shaw'], ['Q57232945', 'Shaw', 'prix Shaw en astronomie'], ['Q57202753', 'Shaw', 'prix Shaw en sciences de la vie'],
   ['Q658444', 'Kyoto', 'prix Kyoto'], ['Q1957671', 'Or CNRS', "médaille d'or du CNRS"], ['Q330957', 'Bruce', 'médaille Bruce'],
 ];
-// Types d'objets « à son nom » : théorème, lemme, conjecture, équation, loi scientifique,
-// concept ou objet mathématique, unité de mesure.
-const EPONYM_TYPES = ['Q65943', 'Q207505', 'Q319141', 'Q11345', 'Q408891', 'Q24034552', 'Q246672', 'Q47574'];
+// Types d'objets « à son nom » (et leurs sous-types sur deux niveaux) : théorème, lemme,
+// conjecture, équation, loi scientifique, concept ou objet mathématique, unité de mesure,
+// constante physique, phénomène physique, théorie, modèle, expérience, loi de probabilité,
+// fonction, nombre, suite d'entiers, inégalité, problème mathématique, paradoxe.
+const EPONYM_TYPES = ['Q65943', 'Q207505', 'Q319141', 'Q11345', 'Q408891', 'Q24034552', 'Q246672', 'Q47574',
+  'Q173227', 'Q1293220', 'Q3239681', 'Q193946', 'Q101965', 'Q200726', 'Q11348', 'Q11563', 'Q2297602', 'Q28113351', 'Q1166625', 'Q483372'];
+// Notoriété : article Wikipédia dans au moins autant de langues
+export const FAME_SITELINKS = 40;
+
+// Identifiants Wikidata des personnes connues par leur identifiant du Mathematics Genealogy Project.
+export async function qidsForMgp(mgpIds) {
+  const out = new Map();
+  const list = [...new Set(mgpIds.map(String))].filter(x => /^\d+$/.test(x));
+  await Promise.all(Array.from({ length: Math.ceil(list.length / 80) }, (_, i) => list.slice(i * 80, i * 80 + 80)).map(async chunk => {
+    const r = await sparql(`SELECT ?m ?p WHERE { VALUES ?m { ${chunk.map(x => `"${x}"`).join(' ')} } ?p wdt:P549 ?m }`).catch(() => null);
+    for (const b of r?.results?.bindings || []) out.set(val(b, 'm'), qid(val(b, 'p')));
+  }));
+  return out;
+}
 
 // Identifiants Wikidata des personnes connues par leur identifiant IdRef.
 export async function qidsForIdrefs(idrefs) {
@@ -508,18 +524,19 @@ export async function wikidataFame(qids) {
   const out = new Map();
   const list = [...new Set(qids)].filter(q => /^Q\d+$/.test(q));
   const rank = new Map(AWARDS.map((a, i) => [a[0], i]));
-  for (let i = 0; i < list.length; i += 40) {
-    const chunk = list.slice(i, i + 40);
+  for (const q of list) out.set(q, { awards: [], eponyms: 0, examples: [], sitelinks: 0 });
+  const chunks = Array.from({ length: Math.ceil(list.length / 25) }, (_, i) => list.slice(i * 25, i * 25 + 25));
+  await Promise.all(chunks.map(async chunk => {
     const values = chunk.map(q => 'wd:' + q).join(' ');
-    const [aw, ep] = await Promise.all([
+    const [aw, ep, sl] = await Promise.all([
       sparql(`SELECT ?p ?award ?year WHERE { VALUES ?p { ${values} } VALUES ?award { ${AWARDS.map(a => 'wd:' + a[0]).join(' ')} }
         ?p p:P166 ?st . ?st ps:P166 ?award . OPTIONAL { ?st pq:P585 ?d BIND(YEAR(?d) AS ?year) } }`).catch(() => null),
       sparql(`SELECT ?p (COUNT(DISTINCT ?x) AS ?n) (GROUP_CONCAT(DISTINCT ?lab; separator="|") AS ?ex) WHERE {
-        VALUES ?p { ${values} } ?x wdt:P138 ?p . ?x wdt:P31/wdt:P279? ?t .
-        VALUES ?t { ${EPONYM_TYPES.map(t => 'wd:' + t).join(' ')} }
+        VALUES ?p { ${values} } ?x wdt:P138 ?p .
+        FILTER EXISTS { ?x wdt:P31/wdt:P279?/wdt:P279? ?t . VALUES ?t { ${EPONYM_TYPES.map(t => 'wd:' + t).join(' ')} } }
         OPTIONAL { ?x rdfs:label ?lab . FILTER(LANG(?lab) = "fr") } } GROUP BY ?p`).catch(() => null),
+      sparql(`SELECT ?p ?sl WHERE { VALUES ?p { ${values} } ?p wikibase:sitelinks ?sl }`).catch(() => null),
     ]);
-    for (const q of chunk) out.set(q, { awards: [], eponyms: 0, examples: [] });
     for (const b of aw?.results?.bindings || []) {
       const p = qid(val(b, 'p')), a = qid(val(b, 'award'));
       const def = AWARDS.find(x => x[0] === a);
@@ -532,7 +549,11 @@ export async function wikidataFame(qids) {
       f.eponyms = +val(b, 'n') || 0;
       f.examples = (val(b, 'ex') || '').split('|').filter(Boolean).slice(0, 8);
     }
-    for (const f of out.values()) f.awards.sort((x, y) => rank.get(x.qid) - rank.get(y.qid));
-  }
+    for (const b of sl?.results?.bindings || []) {
+      const f = out.get(qid(val(b, 'p')));
+      if (f) f.sitelinks = +val(b, 'sl') || 0;
+    }
+  }));
+  for (const f of out.values()) f.awards.sort((x, y) => rank.get(x.qid) - rank.get(y.qid));
   return out;
 }
