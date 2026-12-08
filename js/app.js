@@ -1,6 +1,6 @@
-import * as api from './api.js?v=46';
-import { build, enrichWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=46';
-import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=46';
+import * as api from './api.js?v=47';
+import { build, enrichWithMgp, enrichDescendantsWithMgp, addDescendants, addAdvisors, addManualAdvisor, removeManualAdvisor, loadPerson, labGraph, findKinship, kinshipLabel, mergeGroup } from './genealogy.js?v=47';
+import { layout, bounds, NODE_W, NODE_H } from './layout.js?v=47';
 
 {
 const $ = s => document.querySelector(s);
@@ -562,6 +562,7 @@ ${extraDirs.map(d => `<li>${esc(api.fullName(d))}</li>`).join('')}</ul>`;
   const acts = [];
   if ((n.source === 'theses' || n.id.startsWith('wd:')) && n.id !== g.rootId) acts.push(`<button type="button" class="btn primary" data-act="root">Construire l'arbre ${esc(de(n.name))}</button>`);
   if (n.source === 'theses' && !n.expanded && (n.nbDoctorants || !n.loaded) && students.length < (n.nbDoctorants || 1)) acts.push(`<button type="button" class="btn" data-act="down">Afficher ses doctorants${n.nbDoctorants ? ` (${n.nbDoctorants})` : ''}</button>`);
+  else if (state.graphKind !== 'lab' && (!n.expanded || (n.mgp && !n.mgpDescDone && els.wd.checked))) acts.push(`<button type="button" class="btn" data-act="down">Chercher ses doctorants</button>`);
   if (!n.upExpanded && state.graphKind !== 'lab') {
     acts.push(`<button type="button" class="btn" data-act="up1">Afficher ses encadrants de thèse</button>`);
     acts.push(`<button type="button" class="btn" data-act="up">Remonter toute sa lignée</button>`);
@@ -631,7 +632,19 @@ els.panel.addEventListener('click', async e => {
   const btn = e.target.closest('button');
   btn.disabled = true;
   try {
-    if (act === 'down') { status('Chargement des doctorants…', true); await addDescendants(g, id, 1); }
+    if (act === 'down') {
+      status('Chargement des doctorants…', true);
+      const before = g.nodes.size;
+      await addDescendants(g, id, 1, undefined, { external: els.wd.checked });
+      g.nodes.get(id) && (g.nodes.get(id).expanded = true);
+      const n = g.nodes.get(id);
+      if (els.wd.checked && n?.mgp && !n.mgpDescDone) {
+        render(false); renderPanel();
+        status('Mathematics Genealogy Project : recherche de ses doctorants (jusqu\'à une minute)…', true);
+        await enrichDescendantsWithMgp(g, [id], n.gen + 1);
+      }
+      if (g.nodes.size === before) status('Aucun doctorant trouvé dans les sources consultées', false, 4000);
+    }
     if (act === 'up' || act === 'up1') {
       status('Recherche des encadrants…', true);
       const before = g.nodes.size;
@@ -820,6 +833,18 @@ async function showPerson(id) {
     status('');
     if (!matchMedia('(max-width: 900px)').matches) {
       select(g.rootId);
+    }
+    // doctorants recensés par le Mathematics Genealogy Project, ajoutés après coup (réponses lentes)
+    const maxDown = genValue(els.down);
+    const mgpDesc = [...g.nodes.values()].filter(n => n.gen >= 0 && n.gen < maxDown && n.mgp && !n.mgpDescDone).sort((a, b) => a.gen - b.gen).map(n => n.id);
+    if (els.wd.checked && maxDown > 0 && mgpDesc.length) {
+      status('Mathematics Genealogy Project : recherche de doctorants supplémentaires (jusqu\'à une minute)…', true);
+      const added = await enrichDescendantsWithMgp(g, mgpDesc, maxDown, (n, done) => {
+        if (seq === state.seq) status(`Mathematics Genealogy Project : descendance de ${n.name}, ${done} fiche${done > 1 ? 's' : ''} lue${done > 1 ? 's' : ''}…`, true);
+      });
+      if (seq !== state.seq || state.graph !== g) return;
+      if (added) { render(false); summarizePerson(); if (state.selected) renderPanel(); }
+      status(added ? `${added} doctorant${added > 1 ? 's' : ''} ou descendant${added > 1 ? 's' : ''} ajouté${added > 1 ? 's' : ''} grâce au Mathematics Genealogy Project` : '', false, 6000);
     }
     // lignées du Mathematics Genealogy Project, complétées après coup (réponses lentes)
     if (els.wd.checked && [...g.nodes.values()].some(n => n.mgp && !g.advisorsOf(n.id).length)) {

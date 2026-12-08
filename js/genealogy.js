@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=46';
+import * as api from './api.js?v=47';
 
 
 const ROLE_AUTEUR = 'auteur';
@@ -414,6 +414,7 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
       await extendWithWikidata(g, rootId, up).catch(() => null);
       await extendExternal(g, -up, { mgp });
     }
+    if (down > 0) await addDescendants(g, rootId, down, msg => onProgress?.(msg, g), { external: wikidata });
     dedupeGraph(g);
     return g;
   }
@@ -439,7 +440,7 @@ export async function build(rootId, { up = Infinity, down = Infinity, wikidata =
   await ascend(g, [root.id], up, { report });
   if (wikidata) await completeWithWikidata(g, [...g.nodes.keys()], -up, report, { mgp });
 
-  if (down > 0) await addDescendants(g, root.id, down, report);
+  if (down > 0) await addDescendants(g, root.id, down, report, { external: wikidata });
   dedupeGraph(g);
   return g;
 }
@@ -506,15 +507,16 @@ function mayHaveOldStudents(n) {
   return !y || y < 1990;
 }
 
-export async function addDescendants(g, id, depth = Infinity, report) {
+export async function addDescendants(g, id, depth = Infinity, report, { external = true } = {}) {
   let frontier = [id];
   let added = 0;
+  const counter = { get added() { return added; }, inc() { added++; } };
   for (let d = 1; d <= depth && frontier.length; d++) {
     const next = [];
     const byDir = new Map(frontier.map(f => [f, []]));
     const ppns = frontier.filter(isPpn);
     // personnes sans identifiant IdRef : ancien service « personne » en secours
-    for (const f of frontier.filter(x => !isPpn(x) && !x.startsWith('these:') && !x.startsWith('nom:') && !x.startsWith('sudoc:'))) {
+    for (const f of frontier.filter(x => !isPpn(x) && !x.startsWith('these:') && g.nodes.get(x)?.source === 'theses' && !x.startsWith('nom:'))) {
       try { const n = await loadPerson(g, f); if (n?.directed) byDir.set(f, n.directed); } catch { /* ignoré */ }
     }
     for (let i = 0; i < ppns.length; i += 40) {
@@ -593,10 +595,136 @@ export async function addDescendants(g, id, depth = Infinity, report) {
       }
       n.expanded = true;
     }));
+    // doctorants connus ailleurs : Wikidata (thèses anciennes ou étrangères) et DataCite
+    if (external) {
+      report?.(`Descendance : génération ${d}, doctorants hors theses.fr…`);
+      await addExternalStudents(g, frontier, next, counter);
+    }
+    for (const f of frontier) { const n = g.nodes.get(f); if (n) n.expanded = true; }
     report?.(`Descendance : génération ${d}, ${g.nodes.size} personnes`);
-    frontier = next;
+    frontier = next.filter(x => g.nodes.has(x));
   }
+  dedupeGraph(g);
   return g;
+}
+
+// Retrouve dans le graphe un nœud correspondant à une personne venue d'une autre source.
+function existingNode(g, { idref, qid, mgp }) {
+  if (idref && g.nodes.has(idref)) return idref;
+  if (qid && g.nodes.has('wd:' + qid)) return 'wd:' + qid;
+  if (mgp && g.nodes.has('mgp:' + mgp)) return 'mgp:' + mgp;
+  for (const n of g.nodes.values()) {
+    if ((qid && n.wikidata === qid) || (mgp && String(n.mgp) === String(mgp))) return n.id;
+  }
+  return null;
+}
+function addStudent(g, parent, sid, data, kind, next, counter, meta) {
+  if (sid === parent.id || g.edges.has(parent.id + '>' + sid)) return;
+  const cur = g.nodes.get(sid);
+  if (!cur && counter.added >= MAX_DESCENDANTS) { g.truncated = true; return; }
+  if (cur) for (const k of ['thesis', 'name', 'source', 'loaded']) if (cur[k]) delete data[k];
+  g.upsert(sid, data);
+  if (!cur) { g.setGen(sid, parent.gen + 1); next.push(sid); counter.inc(); }
+  g.link(parent.id, sid, kind, meta);
+}
+
+// Doctorants déclarés sur Wikidata (P184 / P185) et thèses à DOI encadrées (DataCite).
+async function addExternalStudents(g, frontier, next, counter) {
+  const nodes = frontier.map(f => g.nodes.get(f)).filter(Boolean);
+  // identifiants Wikidata : déjà connus, sinon par l'IdRef (P269) ou le numéro MGP (P549)
+  const needIdref = nodes.filter(n => !n.wikidata && isPpn(n.id) && !n.wdStudentsChecked).map(n => n.id);
+  const needMgp = nodes.filter(n => !n.wikidata && n.mgp && !isPpn(n.id)).map(n => n.mgp);
+  const [byIdref, byMgp] = await Promise.all([
+    needIdref.length ? api.qidsForIdrefs(needIdref).catch(() => new Map()) : new Map(),
+    needMgp.length ? api.qidsForMgp(needMgp).catch(() => new Map()) : new Map(),
+  ]);
+  for (const n of nodes) {
+    n.wdStudentsChecked = true;
+    if (!n.wikidata) n.wikidata = byIdref.get(n.id) || (n.mgp && byMgp.get(String(n.mgp))) || undefined;
+  }
+  const byQid = new Map(nodes.filter(n => n.wikidata).map(n => [n.wikidata, n]));
+  if (byQid.size) {
+    const rows = await api.wikidataStudents([...byQid.keys()]).catch(() => []);
+    for (const r of rows) {
+      const parent = byQid.get(r.advisor);
+      if (!parent) continue;
+      const idref = r.idref && isPpn(r.idref) ? r.idref : null;
+      const sid = existingNode(g, { idref, qid: r.student, mgp: r.mgp }) || idref || 'wd:' + r.student;
+      const data = isPpn(sid)
+        ? { name: r.label, source: 'theses', wikidata: r.student, mgp: r.mgp, hasIdref: true, loaded: false }
+        : { name: r.label, source: 'wikidata', wikidata: r.student, wdMatch: 'wikidata', born: r.born, died: r.died, mgp: r.mgp, loaded: true };
+      addStudent(g, parent, sid, data, 'wikidata', next, counter);
+    }
+  }
+  // DataCite : une requête par personne, donc réservé aux petites générations
+  // et aux personnes hors theses.fr (thèses étrangères).
+  const dcNodes = (nodes.length <= 30 ? nodes : nodes.filter(n => n.source !== 'theses')).filter(n => n.nom || n.name).slice(0, 30);
+  await Promise.all(dcNodes.map(async n => {
+    if (n.dcStudentsDone) return;
+    n.dcStudentsDone = true;
+    const [prenom, ...rest] = (n.prenom && n.nom) ? [n.prenom, n.nom] : (n.name || '').split(' ');
+    const nom = n.nom || rest.join(' ');
+    let found = await api.dataciteSupervised(nom, prenom).catch(() => []);
+    // années plausibles : pas de doctorant avant la propre thèse de la personne
+    const start = n.thesis?.year || (n.born ? n.born + 22 : null);
+    if (start) found = found.filter(d => !d.year || d.year >= start);
+    const seen = new Set();
+    for (const d of found) {
+      const name = `${d.author.given} ${d.author.family}`.trim();
+      const k = normName(name);
+      if (seen.has(k)) continue; // plusieurs versions d'une même thèse
+      seen.add(k);
+      const sid = g.studentsOf(n.id).find(x => normName(g.nodes.get(x)?.name) === k) || 'dc:' + k.replace(/ /g, '-');
+      addStudent(g, n, sid, {
+        name, nom: d.author.family, prenom: d.author.given, source: 'datacite', loaded: true,
+        thesis: { id: null, doi: d.doi, titre: d.titre, year: d.year, date: d.year ? String(d.year) : '', etab: d.publisher, discipline: '', directeurs: [], auteurs: [], external: 'DataCite' },
+      }, 'datacite', next, counter);
+    }
+  }));
+}
+
+// Mathematics Genealogy Project : doctorants (et leur descendance) des personnes dont le numéro
+// MGP est connu, ajoutés après coup car le service met jusqu'à une minute à répondre.
+// `startIds` : personnes dont on veut les doctorants ; `maxGen` : génération la plus basse autorisée.
+export async function enrichDescendantsWithMgp(g, startIds, maxGen = Infinity, onProgress) {
+  const before = g.nodes.size;
+  const counter = { added: 0, inc() { this.added++; } };
+  const todo = startIds.map(id => g.nodes.get(id)).filter(n => n?.mgp && !n.mgpDescDone && n.gen < maxGen).slice(0, 3);
+  for (const n of todo) {
+    if (n.mgpDescDone) continue;
+    const recs = await api.mgpDescendants(n.mgp, { onProgress: done => onProgress?.(n, done) }).catch(() => null);
+    n.mgpDescDone = true;
+    if (!recs) continue;
+    const rec = k => recs[k] || recs[String(k)];
+    const idOf = new Map([[String(n.mgp), n.id]]);
+    let frontier = [String(n.mgp)];
+    const seen = new Set(frontier);
+    while (frontier.length) {
+      const nextK = [];
+      for (const k of frontier) {
+        const parent = g.nodes.get(idOf.get(k));
+        const r = rec(k);
+        if (!parent || !r) continue;
+        parent.mgpDescDone = true;
+        if (parent.gen + 1 > maxGen) continue;
+        for (const s of r.descendants || []) {
+          const sk = String(s);
+          const sr = rec(sk);
+          const sid = idOf.get(sk) || existingNode(g, { mgp: sk }) || 'mgp:' + sk;
+          idOf.set(sk, sid);
+          addStudent(g, parent, sid, {
+            name: sr?.name || 'MGP ' + sk, mgp: sk, source: 'mgp', loaded: true,
+            thesis: sr?.year ? { titre: '', year: sr.year, date: String(sr.year), etab: sr.institution || '', directeurs: [], auteurs: [], external: 'MGP' } : null,
+          }, 'mgp', [], counter);
+          if (!g.nodes.get(sid).mgp) g.nodes.get(sid).mgp = sk;
+          if (!seen.has(sk) && g.nodes.has(sid)) { seen.add(sk); nextK.push(sk); }
+        }
+      }
+      frontier = nextK;
+    }
+  }
+  dedupeGraph(g);
+  return g.nodes.size - before;
 }
 
 // Remonte toute l'ascendance d'un nœud (bouton « Chercher ses encadrants »).
