@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=48';
+import * as api from './api.js?v=49';
 
 
 const ROLE_AUTEUR = 'auteur';
@@ -166,7 +166,10 @@ async function parentsOf(g, id) {
     const data = m.id.startsWith('wd:') ? { name: m.name, source: 'wikidata', wikidata: m.id.slice(3), loaded: true } : nodeFromRef(m);
     parents.push({ id: m.id, name: m.name || api.fullName(m), data, kind: 'manual' });
   }
-  if (isPpnId(id) && !n.sudocUp && !parents.some(p => p.kind === 'theses')) {
+  // Sudoc : seulement pour les personnes venues des sources françaises (une personne arrivée
+  // par Wikidata, souvent un savant étranger, a des centaines de notices sans rapport)
+  const viaWikidataOnly = n.wikidata && !(n.theses || []).length && !(n.directed || []).length;
+  if (isPpnId(id) && !n.sudocUp && !viaWikidataOnly && !parents.some(p => p.kind === 'theses')) {
     n.sudocUp = true;
     const theses = await api.sudocOwnTheses(id).catch(() => []);
     const main = theses.find(t => t.directeurs.length) || theses[0];
@@ -673,7 +676,7 @@ async function addExternalStudents(g, frontier, next, counter) {
   }
   // DataCite : une requête par personne, donc réservé aux petites générations
   // et aux personnes hors theses.fr (thèses étrangères).
-  const dcNodes = (nodes.length <= 30 ? nodes : nodes.filter(n => n.source !== 'theses')).filter(n => n.nom || n.name).slice(0, 30);
+  const dcNodes = nodes.length <= 12 ? nodes.filter(n => n.nom || n.name) : [];
   await Promise.all(dcNodes.map(async n => {
     if (n.dcStudentsDone) return;
     n.dcStudentsDone = true;
