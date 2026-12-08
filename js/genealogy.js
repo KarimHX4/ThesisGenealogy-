@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=47';
+import * as api from './api.js?v=48';
 
 
 const ROLE_AUTEUR = 'auteur';
@@ -618,14 +618,29 @@ function existingNode(g, { idref, qid, mgp }) {
   }
   return null;
 }
+// Deux écritures du même nom (« Esther M. Conwell » / « Esther Marley Conwell ») :
+// même nom de famille, même prénom, initiales compatibles.
+function looseSameName(a, b) {
+  const ta = normName(a).split(' ').filter(Boolean), tb = normName(b).split(' ').filter(Boolean);
+  if (ta.length < 2 || tb.length < 2 || ta.at(-1) !== tb.at(-1)) return false;
+  const compat = (x, y) => x === y || (x.length === 1 && y.startsWith(x)) || (y.length === 1 && x.startsWith(y));
+  return compat(ta[0], tb[0]);
+}
+// Ajoute un doctorant à `parent` ; un doctorant du même nom déjà rattaché à ce parent
+// (venu d'une autre source) est réutilisé. Retourne l'identifiant retenu.
 function addStudent(g, parent, sid, data, kind, next, counter, meta) {
-  if (sid === parent.id || g.edges.has(parent.id + '>' + sid)) return;
+  if (!g.nodes.has(sid) && data.name) {
+    const twin = g.studentsOf(parent.id).find(x => looseSameName(g.nodes.get(x)?.name, data.name));
+    if (twin) sid = twin;
+  }
+  if (sid === parent.id || g.edges.has(parent.id + '>' + sid)) return sid;
   const cur = g.nodes.get(sid);
-  if (!cur && counter.added >= MAX_DESCENDANTS) { g.truncated = true; return; }
-  if (cur) for (const k of ['thesis', 'name', 'source', 'loaded']) if (cur[k]) delete data[k];
+  if (!cur && counter.added >= MAX_DESCENDANTS) { g.truncated = true; return null; }
+  if (cur) for (const k of ['thesis', 'name', 'source', 'loaded', 'mgp', 'wikidata']) if (cur[k]) delete data[k];
   g.upsert(sid, data);
   if (!cur) { g.setGen(sid, parent.gen + 1); next.push(sid); counter.inc(); }
   g.link(parent.id, sid, kind, meta);
+  return sid;
 }
 
 // Doctorants déclarés sur Wikidata (P184 / P185) et thèses à DOI encadrées (DataCite).
@@ -710,12 +725,13 @@ export async function enrichDescendantsWithMgp(g, startIds, maxGen = Infinity, o
         for (const s of r.descendants || []) {
           const sk = String(s);
           const sr = rec(sk);
-          const sid = idOf.get(sk) || existingNode(g, { mgp: sk }) || 'mgp:' + sk;
-          idOf.set(sk, sid);
-          addStudent(g, parent, sid, {
+          const sid0 = idOf.get(sk) || existingNode(g, { mgp: sk }) || 'mgp:' + sk;
+          const sid = addStudent(g, parent, sid0, {
             name: sr?.name || 'MGP ' + sk, mgp: sk, source: 'mgp', loaded: true,
             thesis: sr?.year ? { titre: '', year: sr.year, date: String(sr.year), etab: sr.institution || '', directeurs: [], auteurs: [], external: 'MGP' } : null,
           }, 'mgp', [], counter);
+          if (!sid || !g.nodes.has(sid)) continue;
+          idOf.set(sk, sid);
           if (!g.nodes.get(sid).mgp) g.nodes.get(sid).mgp = sk;
           if (!seen.has(sk) && g.nodes.has(sid)) { seen.add(sk); nextK.push(sk); }
         }

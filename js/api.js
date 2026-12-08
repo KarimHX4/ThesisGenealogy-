@@ -780,6 +780,6 @@ export function idrefName(ppn) {
 // (notices de titres et travaux, hommages publiés par les observatoires…), chacun avec sa source.
 export function archives() {
   return memo('archives', async () => {
-    try { return await (await fetch('data/archives.json?v=47')).json(); } catch { return { sources: {}, liens: [] }; }
+    try { return await (await fetch('data/archives.json?v=48')).json(); } catch { return { sources: {}, liens: [] }; }
   });
 }
