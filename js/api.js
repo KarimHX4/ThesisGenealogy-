@@ -363,31 +363,6 @@ export async function wikidataAncestors(q) {
   }));
 }
 
-// Doctorants déclarés sur Wikidata (P184 inverse et P185 « doctorant ») de plusieurs personnes.
-// Retourne [{ advisor, student, label, born, died, mgp, idref }].
-export async function wikidataStudents(qids) {
-  const list = [...new Set(qids)].filter(q => /^Q\d+$/.test(q));
-  const out = [];
-  for (let i = 0; i < list.length; i += 50) {
-    const chunk = list.slice(i, i + 50);
-    const r = await sparql(`SELECT ?a ?s ?sLabel ?born ?died ?mgp ?idref WHERE {
-      VALUES ?a { ${chunk.map(q => 'wd:' + q).join(' ')} }
-      { ?s wdt:P184 ?a } UNION { ?a wdt:P185 ?s }
-      OPTIONAL { ?s wdt:P569 ?born } OPTIONAL { ?s wdt:P570 ?died }
-      OPTIONAL { ?s wdt:P549 ?mgp } OPTIONAL { ?s wdt:P269 ?idref }
-      SERVICE wikibase:label { bd:serviceParam wikibase:language "fr,en,mul,de,it,es". }
-    } LIMIT 5000`).catch(() => null);
-    const seen = new Set();
-    for (const b of r?.results?.bindings || []) {
-      const a = qid(val(b, 'a')), st = qid(val(b, 's'));
-      if (!st || seen.has(a + '>' + st)) continue;
-      seen.add(a + '>' + st);
-      out.push({ advisor: a, student: st, label: val(b, 'sLabel'), born: yearOf(val(b, 'born')), died: yearOf(val(b, 'died')), mgp: val(b, 'mgp'), idref: val(b, 'idref') });
-    }
-  }
-  return out;
-}
-
 // Encadrants déclarés sur Wikidata (P184 « directeur de thèse », qui inclut souvent
 // les co-encadrants) pour une liste de personnes identifiées par IdRef (P269).
 // Retourne Map idref -> { qid, advisors: [{ qid, label, idref }] }.
@@ -593,23 +568,76 @@ export const FAME_SITELINKS = 30;
 
 // Identifiants Wikidata des personnes connues par leur identifiant du Mathematics Genealogy Project.
 export async function qidsForMgp(mgpIds) {
-  const out = new Map();
-  const list = [...new Set(mgpIds.map(String))].filter(x => /^\d+$/.test(x));
-  await Promise.all(Array.from({ length: Math.ceil(list.length / 80) }, (_, i) => list.slice(i * 80, i * 80 + 80)).map(async chunk => {
-    const r = await sparql(`SELECT ?m ?p WHERE { VALUES ?m { ${chunk.map(x => `"${x}"`).join(' ')} } ?p wdt:P549 ?m }`).catch(() => null);
-    for (const b of r?.results?.bindings || []) out.set(val(b, 'm'), qid(val(b, 'p')));
-  }));
-  return out;
+  return qidsByStatement('P549', [...new Set(mgpIds.map(String))].filter(x => /^\d+$/.test(x)));
 }
 
 // Identifiants Wikidata des personnes connues par leur identifiant IdRef.
 export async function qidsForIdrefs(idrefs) {
+  return qidsByStatement('P269', [...new Set(idrefs)].filter(x => /^\d{8}[\dX]$/i.test(x)));
+}
+
+// ---- Accès rapide à Wikidata par l'API (recherche « haswbstatement » + entités),
+// bien plus rapide et fiable que le service SPARQL pour ces recherches simples.
+const claimVals = (e, p) => (e?.claims?.[p] || []).map(c => c.mainsnak?.datavalue?.value).filter(v => v != null);
+const itemVals = (e, p) => claimVals(e, p).map(v => v.id).filter(Boolean);
+async function wdSearchHas(prop, values) {
+  const out = new Set();
+  for (let i = 0; i < values.length; i += 40) {
+    const chunk = values.slice(i, i + 40);
+    const sr = 'haswbstatement:' + chunk.map(v => `${prop}=${v}`).join('|');
+    for (let offset = 0; offset < 2000;) {
+      const url = `${WD_API}?action=query&list=search&srsearch=${encodeURIComponent(sr)}&srlimit=500&sroffset=${offset}&srprop=&format=json&origin=*`;
+      const r = await memo('wdh:' + sr + offset, () => limitWd(() => getJSON(url))).catch(() => null);
+      for (const x of r?.query?.search || []) out.add(x.title);
+      if (r?.continue?.sroffset == null) break;
+      offset = r.continue.sroffset;
+    }
+  }
+  return [...out].filter(q => /^Q\d+$/.test(q));
+}
+async function wdEntities(qids) {
   const out = new Map();
-  const list = [...new Set(idrefs)].filter(x => /^\d{8}[\dX]$/i.test(x));
-  for (let i = 0; i < list.length; i += 80) {
-    const chunk = list.slice(i, i + 80);
-    const r = await sparql(`SELECT ?idref ?p WHERE { VALUES ?idref { ${chunk.map(x => `"${x}"`).join(' ')} } ?p wdt:P269 ?idref }`).catch(() => null);
-    for (const b of r?.results?.bindings || []) out.set(val(b, 'idref'), qid(val(b, 'p')));
+  const list = [...new Set(qids)].filter(q => /^Q\d+$/.test(q));
+  await Promise.all(Array.from({ length: Math.ceil(list.length / 50) }, (_, i) => list.slice(i * 50, i * 50 + 50)).map(async chunk => {
+    const url = `${WD_API}?action=wbgetentities&ids=${chunk.join('|')}&props=labels|claims&languages=fr|en|mul&format=json&origin=*`;
+    const r = await memo('wdc:' + chunk.join('|'), () => limitWd(() => getJSON(url))).catch(() => null);
+    for (const e of Object.values(r?.entities || {})) if (!e.missing) out.set(e.id, e);
+  }));
+  return out;
+}
+async function qidsByStatement(prop, values) {
+  const out = new Map();
+  if (!values.length) return out;
+  const hits = await wdSearchHas(prop, values);
+  const ents = await wdEntities(hits);
+  const wanted = new Set(values.map(v => String(v).toUpperCase()));
+  for (const e of ents.values()) {
+    for (const v of claimVals(e, prop)) if (wanted.has(String(v).toUpperCase()) && !out.has(v)) out.set(v, e.id);
+  }
+  return out;
+}
+
+// Doctorants déclarés sur Wikidata (P184 inverse et P185 « doctorant ») de plusieurs personnes.
+// Retourne [{ advisor, student, label, born, died, mgp, idref }].
+export async function wikidataStudents(qids) {
+  const list = [...new Set(qids)].filter(q => /^Q\d+$/.test(q));
+  if (!list.length) return [];
+  const set = new Set(list);
+  const [advEnts, viaP184] = await Promise.all([wdEntities(list), wdSearchHas('P184', list)]);
+  const byP185 = new Map(); // élève -> encadrants qui le déclarent
+  for (const [a, e] of advEnts) for (const st of itemVals(e, 'P185')) {
+    if (!byP185.has(st)) byP185.set(st, new Set());
+    byP185.get(st).add(a);
+  }
+  const studs = await wdEntities([...viaP184, ...byP185.keys()]);
+  const out = [];
+  for (const [st, e] of studs) {
+    const advisors = new Set([...itemVals(e, 'P184').filter(a => set.has(a)), ...(byP185.get(st) || [])]);
+    if (!advisors.size) continue;
+    const label = e.labels?.fr?.value || e.labels?.en?.value || e.labels?.mul?.value || Object.values(e.labels || {})[0]?.value || st;
+    const born = yearOf(claimVals(e, 'P569')[0]?.time), died = yearOf(claimVals(e, 'P570')[0]?.time);
+    const mgp = claimVals(e, 'P549')[0] || null, idref = claimVals(e, 'P269')[0] || null;
+    for (const a of advisors) out.push({ advisor: a, student: st, label, born, died, mgp, idref });
   }
   return out;
 }
@@ -780,6 +808,6 @@ export function idrefName(ppn) {
 // (notices de titres et travaux, hommages publiés par les observatoires…), chacun avec sa source.
 export function archives() {
   return memo('archives', async () => {
-    try { return await (await fetch('data/archives.json?v=49')).json(); } catch { return { sources: {}, liens: [] }; }
+    try { return await (await fetch('data/archives.json?v=50')).json(); } catch { return { sources: {}, liens: [] }; }
   });
 }

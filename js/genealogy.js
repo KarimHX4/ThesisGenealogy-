@@ -1,6 +1,6 @@
 // Construction de l'arbre généalogique académique d'une personne.
 // Parents = directeurs / directrices de thèse ; enfants = doctorants.
-import * as api from './api.js?v=49';
+import * as api from './api.js?v=50';
 
 
 const ROLE_AUTEUR = 'auteur';
